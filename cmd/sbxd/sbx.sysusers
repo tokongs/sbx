@@ -1,0 +1,2 @@
+# Members of the sbx group may use the sbxd socket. Install to /usr/lib/sysusers.d/sbx.conf.
+g sbx -

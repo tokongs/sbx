@@ -1,0 +1,147 @@
+version: '3'
+
+vars:
+  APP_NAME: "sbx"
+  BIN_DIR: "bin"
+  IMAGES_DIR: "out/images"
+  KERNEL_VERSION: '{{.KERNEL_VERSION | default "6.1.192"}}'
+  FIRECRACKER_VERSION: '{{.FIRECRACKER_VERSION | default "v1.17.0"}}'
+  PACKAGE_MANAGER: '{{.PACKAGE_MANAGER | default "npm"}}'
+  VITE_PORT: '{{.WAILS_VITE_PORT | default 9245}}'
+  # Target OS for build/package/run. Defaults to the host OS, and is overridden
+  # by `wails3 build GOOS=...` (or the GOOS env var) for cross-compilation. The
+  # tasks below dispatch to the matching platform Taskfile via this variable.
+  GOOS: '{{.GOOS | default OS}}'
+
+includes:
+  common: ./build/Taskfile.yml
+  darwin: ./build/darwin/Taskfile.yml
+  linux: ./build/linux/Taskfile.yml
+
+tasks:
+  build:
+    summary: Builds the application
+    cmds:
+      - task: "{{.GOOS}}:build"
+
+  build:daemon:
+    summary: Builds the sbxd daemon, the sbxctl CLI and the sbx-init guest init program
+    cmds:
+      - go build -o {{.BIN_DIR}}/sbxd ./cmd/sbxd
+      - go build -o {{.BIN_DIR}}/sbxctl ./cmd/sbxctl
+      # sbx-init runs as PID 1 inside guests, so it must not depend on the guest's libc.
+      - CGO_ENABLED=0 go build -ldflags="-s -w" -o {{.BIN_DIR}}/sbx-init ./cmd/sbx-init
+
+  install:daemon:
+    summary: >-
+      Installs sbxd as a systemd service and sbxctl with zsh and bash completion, creating the sbx group (uses sudo)
+    deps: [build:daemon]
+    cmds:
+      - sudo install -Dm755 {{.BIN_DIR}}/sbxd /usr/local/bin/sbxd
+      - sudo install -Dm755 {{.BIN_DIR}}/sbxctl /usr/local/bin/sbxctl
+      - sudo install -Dm755 {{.BIN_DIR}}/sbx-init /usr/local/lib/sbx/sbx-init
+      - "{{.BIN_DIR}}/sbxctl completion zsh | sudo install -Dm644 /dev/stdin /usr/local/share/zsh/site-functions/_sbxctl"
+      - >-
+        {{.BIN_DIR}}/sbxctl completion bash |
+        sudo install -Dm644 /dev/stdin /usr/local/share/bash-completion/completions/sbxctl
+      - sudo install -Dm644 cmd/sbxd/sbxd.service /etc/systemd/system/sbxd.service
+      - sudo install -Dm644 cmd/sbxd/sbx.sysusers /etc/sysusers.d/sbx.conf
+      - sudo systemd-sysusers
+      - sudo systemctl daemon-reload
+
+  image:kernel:
+    summary: Builds a Firecracker guest kernel into out/images/vmlinux (override with KERNEL_VERSION=...)
+    sources:
+      - images/kernel/**
+    generates:
+      - "{{.IMAGES_DIR}}/vmlinux"
+    cmds:
+      - >-
+        docker build images/kernel --target export --output type=local,dest={{.IMAGES_DIR}}
+        --build-arg KERNEL_VERSION={{.KERNEL_VERSION}}
+
+  images:import:
+    summary: >-
+      Builds the guest kernel and default rootfs and imports them into sbxd as "sbx-kernel" and "sbx-rootfs",
+      replacing old ones
+    deps: [image:kernel, build:daemon]
+    cmds:
+      - cmd: "{{.BIN_DIR}}/sbxctl rm sbx-kernel 2>/dev/null"
+        ignore_error: true
+      - cmd: "{{.BIN_DIR}}/sbxctl rm sbx-rootfs 2>/dev/null"
+        ignore_error: true
+      - "{{.BIN_DIR}}/sbxctl import kernel sbx-kernel {{.IMAGES_DIR}}/vmlinux"
+      - "{{.BIN_DIR}}/sbxctl build sbx-rootfs images/rootfs"
+
+  example:go:
+    summary: Builds examples/go into a rootfs named "go-dev", replacing an old one
+    deps: [build:daemon]
+    cmds:
+      - cmd: "{{.BIN_DIR}}/sbxctl rm go-dev 2>/dev/null"
+        ignore_error: true
+      - "{{.BIN_DIR}}/sbxctl build go-dev examples/go"
+
+  install:firecracker:
+    summary: >-
+      Installs the official statically linked firecracker and jailer releases to /usr/local/bin (uses sudo). Distro
+      packages are usually dynamically linked, which breaks inside the jailer's chroot. Set FIRECRACKER_TGZ to install
+      from an already downloaded release archive instead; its checksum is not verified.
+    vars:
+      ARCH:
+        sh: uname -m
+      NAME: "firecracker-{{.FIRECRACKER_VERSION}}-{{.ARCH}}"
+      URL: "https://github.com/firecracker-microvm/firecracker/releases/download/{{.FIRECRACKER_VERSION}}"
+      DIR: "out/{{.NAME}}"
+      TGZ: '{{.FIRECRACKER_TGZ | default (print .DIR "/" .NAME ".tgz")}}'
+      RELEASE: "{{.DIR}}/release-{{.FIRECRACKER_VERSION}}-{{.ARCH}}"
+    cmds:
+      - mkdir -p {{.DIR}}
+      - cmd: |
+          if [ -z "{{.FIRECRACKER_TGZ}}" ]; then
+            curl -fsSL --retry 3 -o {{.TGZ}} {{.URL}}/{{.NAME}}.tgz
+            curl -fsSL --retry 3 -o {{.TGZ}}.sha256.txt {{.URL}}/{{.NAME}}.tgz.sha256.txt
+            cd {{.DIR}} && sha256sum -c {{.NAME}}.tgz.sha256.txt
+          fi
+      - tar -xzf {{.TGZ}} -C {{.DIR}}
+      - sudo install -Dm755 {{.RELEASE}}/firecracker-{{.FIRECRACKER_VERSION}}-{{.ARCH}} /usr/local/bin/firecracker
+      - sudo install -Dm755 {{.RELEASE}}/jailer-{{.FIRECRACKER_VERSION}}-{{.ARCH}} /usr/local/bin/jailer
+
+  package:
+    summary: Packages a production build of the application
+    cmds:
+      - task: "{{.GOOS}}:package"
+
+  run:
+    summary: Runs the application
+    cmds:
+      - task: "{{.GOOS}}:run"
+
+  dev:
+    summary: Runs the application in development mode
+    cmds:
+      - wails3 dev -config ./build/config.yml -port {{.VITE_PORT}}
+
+  setup:docker:
+    summary: Builds Docker image for cross-compilation (~800MB download)
+    cmds:
+      - task: common:setup:docker
+
+  build:server:
+    summary: Builds the application in server mode (no GUI, HTTP server only)
+    cmds:
+      - task: common:build:server
+
+  run:server:
+    summary: Runs the application in server mode
+    cmds:
+      - task: common:run:server
+
+  build:docker:
+    summary: Builds a Docker image for server mode deployment
+    cmds:
+      - task: common:build:docker
+
+  run:docker:
+    summary: Builds and runs the Docker image
+    cmds:
+      - task: common:run:docker

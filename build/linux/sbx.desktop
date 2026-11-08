@@ -1,0 +1,10 @@
+[Desktop Entry]
+Type=Application
+Name=sbx
+Exec=sbx
+Icon=sbx
+Categories=Development;
+Terminal=false
+Keywords=wails
+Version=1.0
+StartupNotify=false

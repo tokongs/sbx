@@ -1,0 +1,17 @@
+[Unit]
+Description=sbx sandbox daemon
+Documentation=https://github.com/tokongs/sbx
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+ExecStart=/usr/local/bin/sbxd
+# Creates /run/sbx for the API socket and /var/lib/sbx for images and sandbox state.
+RuntimeDirectory=sbx
+StateDirectory=sbx
+# Only stop sbxd itself. Sandboxes keep running across daemon restarts and upgrades and are re-attached on start.
+KillMode=process
+Restart=on-failure
+
+[Install]
+WantedBy=multi-user.target
