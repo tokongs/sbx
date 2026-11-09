@@ -4,7 +4,6 @@ import (
 	"os"
 	"path/filepath"
 	"slices"
-	"strings"
 	"testing"
 )
 
@@ -80,10 +79,11 @@ func TestConfigErrors(t *testing.T) {
 	dir := t.TempDir()
 	path := filepath.Join(dir, configName)
 
+	// An unknown key is only a warning, so files written for a newer sbxctl still work.
 	writeFile(t, path, "image = \"x\"\nmemroy = 4096\n")
 
-	if _, err := loadConfig(path); err == nil || !strings.Contains(err.Error(), "memroy") {
-		t.Errorf("unknown key: err = %v, want it named", err)
+	if cfg, err := loadConfig(path); err != nil || cfg.Image != "x" {
+		t.Errorf("unknown key: %+v, %v; want the rest of the file loaded", cfg, err)
 	}
 
 	writeFile(t, path, "cpus = \"four\"\n")

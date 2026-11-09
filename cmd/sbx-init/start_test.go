@@ -58,3 +58,27 @@ func TestRunStartScripts(t *testing.T) {
 	// A missing directory is fine.
 	runStartScripts(filepath.Join(dir, "missing"), api.ContainerConfig{}, r)
 }
+
+func TestLookPath(t *testing.T) {
+	dir := t.TempDir()
+	zsh := filepath.Join(dir, "zsh")
+
+	if err := os.WriteFile(zsh, []byte("#!/bin/sh\n"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+
+	if got, err := lookPath("zsh", "/nonexistent:"+dir); err != nil || got != zsh {
+		t.Errorf("lookPath(zsh) = %q, %v; want %q", got, err, zsh)
+	}
+
+	if got, err := lookPath(zsh, ""); err != nil || got != zsh {
+		t.Errorf("lookPath(%s) = %q, %v", zsh, got, err)
+	}
+
+	// A shell that isn't installed must fail, so the caller falls back to the login shell.
+	for _, missing := range []string{"fish", "/usr/bin/fish-not-here", dir} {
+		if _, err := lookPath(missing, dir); err == nil {
+			t.Errorf("lookPath(%q) succeeded, want an error", missing)
+		}
+	}
+}

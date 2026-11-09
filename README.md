@@ -169,18 +169,22 @@ sbxctl uses the nearest `sbx.toml` in the current directory or its parents, as G
 | `dir` | `~/<repository name>` | Where the repository goes in the sandbox. |
 | `allow` | the image's `sbx.network.allow` label | The network allowlist (see [Networking](#networking)). `[]` means no network at all. |
 
-Unknown settings are errors. Flags override settings (`sbxctl launch -memory 16384`), and `-config` reads another
-file. `shell`, `exec`, `start`, `stop`, `destroy`, `logs` and `dotfiles` act on the project's sandbox when given
-none. Without a file, everything can be given as flags: `sbxctl launch -name myproj -repo ~/src/myproj -cpus 4
--allow ... go-dev`. A sandbox's name, resources and network access are fixed when it is created; to change them,
-destroy it and launch again.
+Unknown settings are reported as warnings and ignored, so a file written for a newer sbxctl still works. Flags override
+settings (`sbxctl launch -memory 16384`), and `-config` reads another file. `shell`, `exec`, `start`, `stop`, `destroy`,
+`logs` and `dotfiles` act on the project's sandbox when given none. Without a file, everything can be given as flags:
+`sbxctl launch -name myproj -repo ~/src/myproj -cpus 4 -allow ... go-dev`. A sandbox's name, resources and network
+access are fixed when it is created; to change them, destroy it and launch again.
 
 **Your own settings.** `~/.config/sbx/config.toml` holds settings that apply to every sandbox you launch, as opposed
 to a project's:
 
 ```toml
-dotfiles = ["~/.config/nvim", "~/.gitconfig"]
+dotfiles = ["~/.config/nvim", "~/.zshrc", "~/.oh-my-zsh"]
+shell = "zsh"
 ```
+
+`shell` is the shell `sbxctl shell` starts, by name or path, when the sandbox has it installed. Otherwise, and by
+default, it's the image user's login shell, so put the shell in your images and its config in `dotfiles`.
 
 `dotfiles` are files and directories under your home directory that `launch` copies into every new sandbox, to the
 same place under the sandbox user's home. Symbolic links are followed, so dotfiles linked into place by tools such as

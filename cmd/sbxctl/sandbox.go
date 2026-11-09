@@ -376,7 +376,12 @@ func shell(ctx context.Context, c *api.Client, id string) error {
 		cols, rows = 80, 24
 	}
 
-	conn, err := c.Shell(ctx, id, uint16(rows), uint16(cols), envOr("TERM", "xterm-256color"))
+	user, err := loadUserConfig()
+	if err != nil {
+		return err
+	}
+
+	conn, err := c.Shell(ctx, id, uint16(rows), uint16(cols), envOr("TERM", "xterm-256color"), user.Shell)
 	if err != nil {
 		return err
 	}

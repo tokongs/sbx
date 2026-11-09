@@ -23,6 +23,10 @@ type userConfig struct {
 	// runs in the sandbox, so don't list credentials.
 	Dotfiles []string `toml:"dotfiles"`
 
+	// Shell is the shell `sbxctl shell` starts, such as "zsh" or "/usr/bin/fish", if the sandbox has it. Otherwise,
+	// and by default, it's the image user's login shell.
+	Shell string `toml:"shell"`
+
 	path string
 }
 
@@ -54,9 +58,7 @@ func loadUserConfig() (userConfig, error) {
 		return userConfig{}, fmt.Errorf("%s: %w", path, err)
 	}
 
-	if undecoded := md.Undecoded(); len(undecoded) > 0 {
-		return userConfig{}, fmt.Errorf("%s: unknown setting %q", path, undecoded[0].String())
-	}
+	warnUnknownSettings(path, md)
 
 	c.path = path
 

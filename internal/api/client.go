@@ -198,13 +198,18 @@ type ShellConn struct {
 	Framed bool
 }
 
-// Shell opens an interactive shell in a sandbox, sized rows by cols.
-func (c *Client) Shell(ctx context.Context, id string, rows, cols uint16, term string) (*ShellConn, error) {
+// Shell opens an interactive shell in a sandbox, sized rows by cols. shell names the shell to run, such as "zsh";
+// the guest falls back to the user's login shell if it doesn't have it, and empty means the login shell.
+func (c *Client) Shell(ctx context.Context, id string, rows, cols uint16, term, shell string) (*ShellConn, error) {
 	q := url.Values{
 		"rows":  {strconv.Itoa(int(rows))},
 		"cols":  {strconv.Itoa(int(cols))},
 		"term":  {term},
 		"proto": {strconv.Itoa(ShellFramed)},
+	}
+
+	if shell != "" {
+		q.Set("shell", shell)
 	}
 
 	conn, hdr, err := c.upgrade(ctx, "/v1/sandboxes/"+url.PathEscape(id)+"/shell", q, ShellProtocol)

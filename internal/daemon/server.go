@@ -256,6 +256,9 @@ func serveLog(w http.ResponseWriter, r *http.Request, read func(id string, limit
 	w.Write(data)
 }
 
+// shellPattern limits the shell a client may ask the guest for to plausible program names and paths.
+var shellPattern = regexp.MustCompile(`^[A-Za-z0-9/._+-]{1,128}$`)
+
 // termPattern limits the TERM a client may pass to the guest to plausible terminal names.
 var termPattern = regexp.MustCompile(`^[A-Za-z0-9._+-]{1,64}$`)
 
@@ -289,6 +292,12 @@ func (s *Server) shell(w http.ResponseWriter, r *http.Request) {
 	if p, err := strconv.Atoi(q.Get("proto")); err == nil && p >= api.ShellFramed && s.guestServesExec(r) {
 		proto = api.ShellFramed
 		header += " " + strconv.Itoa(proto)
+
+		// The shell the user prefers, which the guest uses if it has it. It follows the protocol version, which
+		// older guests don't read past.
+		if shell := q.Get("shell"); shellPattern.MatchString(shell) {
+			header += " " + shell
+		}
 	}
 
 	w.Header().Set(api.ShellProtoHeader, strconv.Itoa(proto))

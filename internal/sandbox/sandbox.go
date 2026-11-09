@@ -952,7 +952,9 @@ func jailerCommand(vmID, apiSock string, console *os.File) *exec.Cmd {
 		WithExecFile(FirecrackerBin).
 		WithChrootBaseDir(jailerBaseDir).
 		WithCgroupVersion("2").
-		WithFirecrackerArgs("--api-sock", apiSock, "--level", "Debug").
+		// Info keeps Firecracker's API and lifecycle messages. Debug logs every vsock packet, which floods the
+		// console log with the traffic of shells, exec and Git, and pushes the guest's own messages out of view.
+		WithFirecrackerArgs("--api-sock", apiSock, "--level", "Info").
 		WithStdout(console).
 		WithStderr(console).
 		Build(context.Background())

@@ -5,6 +5,8 @@ vars:
   BIN_DIR: "bin"
   IMAGES_DIR: "out/images"
   KERNEL_VERSION: '{{.KERNEL_VERSION | default "6.1.192"}}'
+  # The guest config in images/kernel for KERNEL_VERSION's series, e.g. microvm-x86_64-7.3.config for 7.3.x.
+  KERNEL_CONFIG: '{{.KERNEL_CONFIG | default "microvm-x86_64-6.1.config"}}'
   FIRECRACKER_VERSION: '{{.FIRECRACKER_VERSION | default "v1.17.0"}}'
   PACKAGE_MANAGER: '{{.PACKAGE_MANAGER | default "npm"}}'
   VITE_PORT: '{{.WAILS_VITE_PORT | default 9245}}'
@@ -60,7 +62,7 @@ tasks:
     cmds:
       - >-
         docker build images/kernel --target export --output type=local,dest={{.IMAGES_DIR}}
-        --build-arg KERNEL_VERSION={{.KERNEL_VERSION}}
+        --build-arg KERNEL_VERSION={{.KERNEL_VERSION}} --build-arg KERNEL_CONFIG={{.KERNEL_CONFIG}}
 
   images:import:
     summary: >-

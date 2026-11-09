@@ -192,6 +192,10 @@ func copyStdin(w *os.File, conn io.Reader) {
 // lookPath finds a command in pathList, the PATH of the environment it will run in rather than sbx-init's own.
 func lookPath(name, pathList string) (string, error) {
 	if strings.Contains(name, "/") {
+		if info, err := os.Stat(name); err != nil || info.IsDir() || info.Mode()&0o111 == 0 {
+			return "", fmt.Errorf("%s: not an executable", name)
+		}
+
 		return name, nil
 	}
 

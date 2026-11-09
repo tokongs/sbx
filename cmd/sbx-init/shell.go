@@ -69,10 +69,11 @@ func runShell(conn *os.File, cfg api.ContainerConfig, r *reaper) error {
 		rows, cols uint16
 		term       string
 		proto      int
+		shell      string
 	)
 
-	// The protocol version is optional: older sbxd versions send only the size and TERM.
-	if n, err := fmt.Sscan(line, &rows, &cols, &term, &proto); n < 3 {
+	// The protocol version and shell are optional: older sbxd versions send only the size and TERM.
+	if n, err := fmt.Sscan(line, &rows, &cols, &term, &proto, &shell); n < 3 {
 		return fmt.Errorf("parse terminal settings %q: %w", line, err)
 	}
 
@@ -91,6 +92,14 @@ func runShell(conn *os.File, cfg api.ContainerConfig, r *reaper) error {
 	if err := slave.Chown(int(acct.uid), int(acct.gid)); err != nil {
 		slave.Close()
 		return fmt.Errorf("chown pty: %w", err)
+	}
+
+	if shell != "" {
+		if path, err := lookPath(shell, envValue(shellEnv(cfg.Env, acct, term), "PATH")); err == nil {
+			acct.shell = path
+		} else {
+			fmt.Fprintf(conn, "sbx-init: %s isn't installed in this sandbox; using %s\r\n", shell, acct.shell)
+		}
 	}
 
 	cmd := exec.Command(acct.shell)

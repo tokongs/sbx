@@ -120,7 +120,7 @@ func findConfig(dir string) (string, error) {
 	}
 }
 
-// loadConfig reads a config file. Unknown keys are errors, so typos don't go unnoticed.
+// loadConfig reads a config file. Unknown keys are reported, so typos don't go unnoticed.
 func loadConfig(path string) (config, error) {
 	var c config
 
@@ -129,9 +129,7 @@ func loadConfig(path string) (config, error) {
 		return config{}, fmt.Errorf("%s: %w", path, err)
 	}
 
-	if undecoded := md.Undecoded(); len(undecoded) > 0 {
-		return config{}, fmt.Errorf("%s: unknown setting %q", path, undecoded[0].String())
-	}
+	warnUnknownSettings(path, md)
 
 	abs, err := filepath.Abs(path)
 	if err != nil {
@@ -180,4 +178,14 @@ func sandboxArgs(args []string) ([]string, error) {
 	}
 
 	return []string{name}, nil
+}
+
+// warnUnknownSettings reports settings sbxctl doesn't know. They are warnings rather than errors: a project's
+// sbx.toml is shared by people whose sbxctl may be older than the file, and a setting it doesn't know yet shouldn't
+// stop it working.
+func warnUnknownSettings(path string, md toml.MetaData) {
+	for _, key := range md.Undecoded() {
+		fmt.Fprintf(os.Stderr, "warning: %s: unknown setting %q is ignored (a typo, or for a newer sbxctl?)\n",
+			path, key.String())
+	}
 }
