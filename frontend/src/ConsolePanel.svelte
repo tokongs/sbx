@@ -2,7 +2,7 @@
   import { onMount, tick } from "svelte";
   import { SandboxService } from "../bindings/github.com/tokongs/sbx/";
   import type { Sandbox } from "../bindings/github.com/tokongs/sbx/internal/api/models";
-  import { describeNetwork, errorMessage, stripAnsi } from "./lib/format";
+  import { describeNetwork, errorMessage, sandboxRef, stripAnsi } from "./lib/format";
   import Icon from "./lib/Icon.svelte";
 
   let { sandbox, onclose }: { sandbox: Sandbox; onclose: () => void } = $props();
@@ -78,10 +78,10 @@
 
 <div class="backdrop" onclick={onclose} role="presentation"></div>
 
-<aside class="panel" aria-label={`Console of ${sandbox.id}`}>
+<aside class="panel" aria-label={`Console of ${sandboxRef(sandbox)}`}>
   <header>
     <div>
-      <h2>Logs</h2>
+      <h2>Logs{#if sandbox.name}<span class="muted"> · {sandbox.name}</span>{/if}</h2>
       <p class="muted small mono selectable">
         {sandbox.id} · {sandbox.state} · {describeNetwork(sandbox.network?.allow)}
         {#if sandbox.interface}· {sandbox.interface.guestIp}{/if}

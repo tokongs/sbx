@@ -98,3 +98,26 @@ func TestConfigErrors(t *testing.T) {
 		t.Error("sandboxName from an unusable directory name succeeded")
 	}
 }
+
+func TestConfigBuildOptions(t *testing.T) {
+	dir := t.TempDir()
+	path := filepath.Join(dir, configName)
+
+	writeFile(t, path, "image = \"proj-dev\"\nbuild = \"tools/sbx\"\ndockerfile = \"tools/sbx/Dev.Dockerfile\"\n")
+
+	cfg, err := loadConfig(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	// Paths are relative to the config file, wherever sbxctl runs from.
+	opts, err := cfg.buildOptions()
+	if err != nil || opts.Name != "proj-dev" || opts.ContextDir != filepath.Join(dir, "tools/sbx") ||
+		opts.Dockerfile != filepath.Join(dir, "tools/sbx/Dev.Dockerfile") {
+		t.Errorf("buildOptions = %+v, %v", opts, err)
+	}
+
+	if _, err := (config{path: path, Image: "x"}).buildOptions(); err == nil {
+		t.Error("buildOptions without build succeeded")
+	}
+}

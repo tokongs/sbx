@@ -157,16 +157,33 @@ func (s *SandboxService) ListSandboxes(ctx context.Context) ([]api.Sandbox, erro
 	return s.client.ListSandboxes(ctx)
 }
 
-// LaunchSandbox boots a sandbox. network sets its network access; nil uses the rootfs image's default.
+// LaunchSandbox creates a sandbox and boots it. name is optional. network sets its network access; nil uses the
+// rootfs image's default. Zero resources pick sbxd's defaults.
 func (s *SandboxService) LaunchSandbox(
-	ctx context.Context, kernelID, rootfsID string, network *api.Network,
+	ctx context.Context, kernelID, rootfsID, name string, network *api.Network, resources api.Resources,
 ) (api.Sandbox, error) {
-	return s.client.Launch(ctx, api.LaunchRequest{KernelID: kernelID, RootfsID: rootfsID, Network: network})
+	return s.client.Launch(ctx, api.LaunchRequest{
+		KernelID:  kernelID,
+		RootfsID:  rootfsID,
+		Name:      name,
+		Network:   network,
+		Resources: resources,
+	})
 }
 
-// StopSandbox stops a sandbox.
+// StopSandbox shuts a sandbox down, keeping its disk.
 func (s *SandboxService) StopSandbox(ctx context.Context, id string) error {
 	return s.client.Stop(ctx, id)
+}
+
+// StartSandbox boots a stopped sandbox again from its disk.
+func (s *SandboxService) StartSandbox(ctx context.Context, id string) (api.Sandbox, error) {
+	return s.client.Start(ctx, id)
+}
+
+// DestroySandbox deletes a sandbox and its disk, stopping it first if it is running.
+func (s *SandboxService) DestroySandbox(ctx context.Context, id string) error {
+	return s.client.Destroy(ctx, id)
 }
 
 // Console returns the end of a sandbox's console log.

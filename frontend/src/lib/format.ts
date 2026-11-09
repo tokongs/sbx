@@ -76,3 +76,17 @@ export function describeNetwork(allow: string[] | null | undefined): string {
 
   return `network: ${allow.join(", ")}`;
 }
+
+/** sandboxRef is how commands refer to a sandbox: its name if it has one, else its ID. */
+export function sandboxRef(sb: { id: string; name?: string }): string {
+  return sb.name || sb.id;
+}
+
+/** describeResources summarizes a sandbox's CPUs, memory and disk, or returns "" if they aren't known. */
+export function describeResources(r: { cpus?: number; memoryMiB?: number; diskGiB?: number } | undefined): string {
+  if (!r?.cpus) return "";
+
+  const memory = (r.memoryMiB ?? 0) % 1024 === 0 ? `${(r.memoryMiB ?? 0) / 1024} GiB` : `${r.memoryMiB} MiB`;
+
+  return `${r.cpus} CPU · ${memory} RAM · ${r.diskGiB} GiB disk`;
+}

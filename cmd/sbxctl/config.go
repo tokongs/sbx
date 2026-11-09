@@ -10,6 +10,7 @@ import (
 	"strings"
 
 	"github.com/BurntSushi/toml"
+	"github.com/tokongs/sbx/internal/dockerenv"
 )
 
 // configName is the project file sbxctl looks for in the current directory and its parents.
@@ -22,6 +23,12 @@ type config struct {
 	// Image is the rootfs image to launch, and Kernel the kernel (default sbx-kernel).
 	Image  string `toml:"image"`
 	Kernel string `toml:"kernel"`
+
+	// Build is the Docker build context Image is built from, and Dockerfile the file in it (default
+	// <build>/Dockerfile), both relative to the config file. With Build set, launch builds Image if it doesn't
+	// exist, and "sbxctl build" rebuilds it.
+	Build      string `toml:"build"`
+	Dockerfile string `toml:"dockerfile"`
 
 	CPUs   int `toml:"cpus"`
 	Memory int `toml:"memory"`
@@ -41,6 +48,33 @@ type config struct {
 // projectDir is the directory holding the config file, whose repository launch copies into the sandbox.
 func (c config) projectDir() string {
 	return filepath.Dir(c.path)
+}
+
+// buildOptions returns how to build the project's image, resolving paths against the config file's directory.
+func (c config) buildOptions() (dockerenv.Options, error) {
+	if c.Build == "" {
+		return dockerenv.Options{}, fmt.Errorf("%s doesn't say how to build its image: set build", c.path)
+	}
+
+	if c.Image == "" {
+		return dockerenv.Options{}, fmt.Errorf("%s: build needs image, the name to build it as", c.path)
+	}
+
+	opts := dockerenv.Options{Name: c.Image, ContextDir: c.resolve(c.Build), Output: os.Stderr}
+	if c.Dockerfile != "" {
+		opts.Dockerfile = c.resolve(c.Dockerfile)
+	}
+
+	return opts, nil
+}
+
+// resolve makes a path from the config file relative to its directory.
+func (c config) resolve(p string) string {
+	if filepath.IsAbs(p) {
+		return p
+	}
+
+	return filepath.Join(c.projectDir(), p)
 }
 
 // sandboxName is the name of the project's sandbox: the configured one, or the project directory's name made

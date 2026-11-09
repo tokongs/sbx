@@ -40,6 +40,7 @@ var commands = []command{
 	{"destroy", "delete a sandbox and its disk"},
 	{"shell", "open a shell in a sandbox"},
 	{"exec", "run a command in a sandbox"},
+	{"dotfiles", "copy your dotfiles into a sandbox again"},
 	{"logs", "print a sandbox's console log"},
 	{"completion", "print a shell completion script"},
 }
@@ -145,7 +146,7 @@ func completions(ctx context.Context, c *api.Client, words []string) []candidate
 		return catalogCandidates(ctx, c)
 	case cmd == "rm" && pos == 1:
 		return imageCandidates(ctx, c, "")
-	case cmd == "shell" && pos == 1, cmd == "stop":
+	case cmd == "shell" && pos == 1, cmd == "dotfiles" && pos == 1, cmd == "stop":
 		return sandboxCandidates(ctx, c, onlyRunning)
 	case cmd == "start":
 		return sandboxCandidates(ctx, c, onlyStopped)

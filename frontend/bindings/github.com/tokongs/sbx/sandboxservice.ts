@@ -22,10 +22,18 @@ export function Console(id: string): $CancellablePromise<string> {
 }
 
 /**
- * LaunchSandbox boots a sandbox. network sets its network access; nil uses the rootfs image's default.
+ * DestroySandbox deletes a sandbox and its disk, stopping it first if it is running.
  */
-export function LaunchSandbox(kernelID: string, rootfsID: string, network: api$0.Network | null): $CancellablePromise<api$0.Sandbox> {
-    return $Call.ByID(1063325520, kernelID, rootfsID, network);
+export function DestroySandbox(id: string): $CancellablePromise<void> {
+    return $Call.ByID(345889255, id);
+}
+
+/**
+ * LaunchSandbox creates a sandbox and boots it. name is optional. network sets its network access; nil uses the
+ * rootfs image's default. Zero resources pick sbxd's defaults.
+ */
+export function LaunchSandbox(kernelID: string, rootfsID: string, name: string, network: api$0.Network | null, resources: api$0.Resources): $CancellablePromise<api$0.Sandbox> {
+    return $Call.ByID(1063325520, kernelID, rootfsID, name, network, resources);
 }
 
 /**
@@ -43,7 +51,14 @@ export function NetworkLog(id: string): $CancellablePromise<string> {
 }
 
 /**
- * StopSandbox stops a sandbox.
+ * StartSandbox boots a stopped sandbox again from its disk.
+ */
+export function StartSandbox(id: string): $CancellablePromise<api$0.Sandbox> {
+    return $Call.ByID(233155793, id);
+}
+
+/**
+ * StopSandbox shuts a sandbox down, keeping its disk.
  */
 export function StopSandbox(id: string): $CancellablePromise<void> {
     return $Call.ByID(3235362393, id);

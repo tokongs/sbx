@@ -20,6 +20,7 @@ import (
 	"time"
 
 	"github.com/tokongs/sbx/internal/api"
+	"github.com/tokongs/sbx/internal/dockerenv"
 	"golang.org/x/sys/unix"
 	"golang.org/x/term"
 )
@@ -69,7 +70,8 @@ Creates a sandbox from a rootfs image and boots it. The kernel defaults to ` + d
 
 Settings come from the nearest ` + configName + ` in this directory or its parents, if there is one, and flags
 override them. With a config file, the sandbox is named after the project directory and gets a copy of its Git
-repository unless the file or flags say otherwise.
+repository unless the file or flags say otherwise. If the file says how to build its image, launch builds it when
+it doesn't exist yet. The dotfiles listed in ~/.config/sbx/config.toml are copied into every new sandbox.
 
 Flags:`
 
@@ -172,7 +174,12 @@ func launch(ctx context.Context, c *api.Client, args []string) error {
 		network = &api.Network{Allow: append([]string{}, cfg.Allow...)}
 	}
 
-	// Check the repository before creating anything.
+	// Check the user's config and the repository before creating anything.
+	user, err := loadUserConfig()
+	if err != nil {
+		return err
+	}
+
 	var src *hostRepo
 
 	if *repo != "" {
@@ -190,6 +197,18 @@ func launch(ctx context.Context, c *api.Client, args []string) error {
 	}
 
 	rootfs, err := resolveImage(ctx, c, api.ImageKindRootfs, rootfsRef)
+	if err != nil && cfg.Build != "" && rootfsRef == cfg.Image {
+		// The project says how to build its image, so build it the first time.
+		fmt.Fprintf(os.Stderr, "building image %s from %s\n", cfg.Image, cfg.resolve(cfg.Build))
+
+		opts, berr := cfg.buildOptions()
+		if berr != nil {
+			return berr
+		}
+
+		rootfs, err = dockerenv.Build(ctx, c, opts)
+	}
+
 	if err != nil {
 		return err
 	}
@@ -209,6 +228,18 @@ func launch(ctx context.Context, c *api.Client, args []string) error {
 		fmt.Fprintf(os.Stderr, "network: %s (address %s)\n", describeNetwork(sb.Network), sb.Interface.GuestIP)
 	} else {
 		fmt.Fprintln(os.Stderr, "network: none")
+	}
+
+	if len(user.Dotfiles) > 0 {
+		// The sandbox is usable without them, so a failure is only reported.
+		err := waitForGuest(ctx, c, sandboxRef(sb))
+		if err == nil {
+			err = copyDotfiles(ctx, c, sandboxRef(sb), user.Dotfiles)
+		}
+
+		if err != nil {
+			fmt.Fprintf(os.Stderr, "warning: %v; retry with: sbxctl dotfiles %s\n", err, sandboxRef(sb))
+		}
 	}
 
 	if src != nil {

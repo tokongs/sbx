@@ -7,11 +7,13 @@ export {
 } from "./models.js";
 
 export type {
+    BootConfig,
     Catalog,
     CatalogEntry,
     DownloadProgress,
     Image,
     Network,
     NetworkInterface,
+    Resources,
     Sandbox
 } from "./models.js";

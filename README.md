@@ -1,14 +1,18 @@
 # sbx
 
-sbx is a utility for running sandbox agents and coding environments in
-firecracker VMs.
+sbx runs coding environments and untrusted coding agents in Firecracker microVMs. A sandbox gets a copy of a Git
+repository, a network allowlist and nothing else from the host: no shared files, no credentials and no access to the
+host or your networks. You review what it produced by fetching its commits with Git.
+
+See [What a sandbox can access](#what-a-sandbox-can-access) for the exact boundaries, and
+[Known limitations](#known-limitations) before relying on it.
 
 ## Getting Started
 
 1. Check the [host requirements](#host-requirements).
 1. Install the official Firecracker release with `wails3 task install:firecracker`. Distro packages such as Arch's
    are dynamically linked and can't run inside the jailer's chroot.
-1. Install and start the daemon (see [Architecture](#architecture)).
+1. Install and start the daemon, and add yourself to the `sbx` group (see [Architecture](#architecture)).
 1. Build a kernel and an environment with `wails3 task images:import` (see [Guest images](#guest-images)).
 1. Run the desktop app with `wails3 dev` while developing, or build it with `wails3 build`. Everything it does is also
    available from the command line through `sbxctl`.
@@ -24,6 +28,9 @@ met it logs why and keeps running, and only sandboxes with network access fail t
 - The official, statically linked `firecracker` and `jailer` in `/usr/local/bin` (`wails3 task install:firecracker`).
 - cgroup v2, which current systemd distributions use by default.
 - Docker with BuildKit, for building kernels and environments.
+- `e2fsck` and `resize2fs` (e2fsprogs), which sbxd uses to grow sandbox disks.
+- `git` on the host, for copying repositories into sandboxes and fetching from them.
+- Disk space under `/var/lib/sbx`; see [Disk space](#disk-space).
 
 **For sandbox networking**
 
@@ -64,6 +71,20 @@ What sbxd changes on the host, and how to adjust it:
 `wails3 task test:network` checks the networking code against real nftables rules and DNS, as root in a throwaway
 Docker container, without changing the host.
 
+### Disk space
+
+Sandboxes and images live in `/var/lib/sbx`, on the host's filesystem. Plan for:
+
+- **Each image**: its size as `sbxctl images` shows it, plus Docker's own copy and build cache while it's built.
+- **Each sandbox**: a full copy of its image as soon as it is created, plus whatever the guest writes beyond the
+  image's own free space, up to its `disk` size.
+- **Nothing is given back while a sandbox exists.** The guest's disk doesn't support discard, so deleting files inside
+  a sandbox frees no space on the host. Only `sbxctl destroy` does.
+
+Bazel, Docker images and language toolchains grow quickly: building part of a large Bazel monorepo can write well
+over 10 GiB. A sandbox's `disk` size bounds its growth, but sbx doesn't check that the host has that much free, so a
+busy sandbox can fill the host's filesystem. Keep `disk` below the host's free space.
+
 ## Architecture
 
 sbx is split into a privileged daemon and unprivileged clients:
@@ -76,10 +97,14 @@ sbx is split into a privileged daemon and unprivileged clients:
 Set up the daemon once:
 
 ```
-task install:daemon
+wails3 task install:daemon
 sudo usermod -aG sbx $USER        # then log out and in again
 sudo systemctl enable --now sbxd
 ```
+
+Members of the `sbx` group control every sandbox and image, so treat the group like `docker`'s. `install:daemon`
+installs `sbxd`, `sbxctl`, `git-remote-sbx` (a link to `sbxctl` that Git runs for `sbx://` remotes) and `sbx-init`,
+which images get a copy of when they are built.
 
 `install:daemon` also installs zsh and bash completion for `sbxctl`, which suggests commands, image names and
 running sandboxes. Open a new shell to pick it up (oh-my-zsh users may need `rm ~/.zcompdump*` first). To load it by
@@ -115,27 +140,55 @@ fetch it.
 Describe the sandbox in an `sbx.toml` at the root of the repository:
 
 ```toml
-image = "go-dev"          # the rootfs image; required
-# kernel = "sbx-kernel"
-# name = "myproj"         # default: the directory's name
+image = "go-dev"
 cpus = 4
-memory = 8192             # MiB
-disk = 32                 # GiB
-# dir = "~/myproj"        # where the repository goes in the sandbox
-allow = ["proxy.golang.org", "sum.golang.org", "api.anthropic.com"]  # leave out for the image's list; [] for none
+memory = 8192
+disk = 32
+allow = ["proxy.golang.org", "sum.golang.org", "api.anthropic.com"]
 ```
 
 ```
-sbxctl build go-dev examples/go
+sbxctl build go-dev examples/go     # or set build in sbx.toml, and launch builds it
 cd ~/src/myproj
-sbxctl launch             # creates "myproj" with a copy of the repository
-sbxctl shell              # then: cd ~/myproj && nvim
+sbxctl launch                       # creates "myproj" with a copy of the repository
+sbxctl shell                        # then: cd ~/myproj && nvim
 ```
 
-sbxctl uses the nearest `sbx.toml` in the current directory or its parents, as Git finds `.git`. Flags override
-its settings (`sbxctl launch -memory 16384`), and `-config` reads another file. `shell`, `exec`, `start`, `stop`,
-`destroy` and `logs` act on the project's sandbox when given none. Without a file, everything can be given as
-flags instead: `sbxctl launch -name myproj -repo ~/src/myproj -cpus 4 -allow ... go-dev`.
+sbxctl uses the nearest `sbx.toml` in the current directory or its parents, as Git finds `.git`. Its settings:
+
+| Setting | Default | Meaning |
+| --- | --- | --- |
+| `image` | none; required | The rootfs image to launch. |
+| `build` | none | Docker build context for `image`, relative to `sbx.toml`. With it, `launch` builds the image when it doesn't exist, and `sbxctl build` with no arguments rebuilds it. |
+| `dockerfile` | `<build>/Dockerfile` | The Dockerfile to build, relative to `sbx.toml`. |
+| `kernel` | `sbx-kernel` | The kernel image. |
+| `name` | the directory's name, lowercased | The sandbox's name. It must be unique, so a second `launch` fails until the first sandbox is destroyed. |
+| `cpus` | 2 | vCPUs. |
+| `memory` | 2048 | Memory in MiB. The guest only takes what it uses. |
+| `disk` | 16 | Root filesystem size in GiB. Smaller images grow to it; larger ones keep their size. See [Disk space](#disk-space). |
+| `dir` | `~/<repository name>` | Where the repository goes in the sandbox. |
+| `allow` | the image's `sbx.network.allow` label | The network allowlist (see [Networking](#networking)). `[]` means no network at all. |
+
+Unknown settings are errors. Flags override settings (`sbxctl launch -memory 16384`), and `-config` reads another
+file. `shell`, `exec`, `start`, `stop`, `destroy`, `logs` and `dotfiles` act on the project's sandbox when given
+none. Without a file, everything can be given as flags: `sbxctl launch -name myproj -repo ~/src/myproj -cpus 4
+-allow ... go-dev`. A sandbox's name, resources and network access are fixed when it is created; to change them,
+destroy it and launch again.
+
+**Your own settings.** `~/.config/sbx/config.toml` holds settings that apply to every sandbox you launch, as opposed
+to a project's:
+
+```toml
+dotfiles = ["~/.config/nvim", "~/.gitconfig"]
+```
+
+`dotfiles` are files and directories under your home directory that `launch` copies into every new sandbox, to the
+same place under the sandbox user's home. Symbolic links are followed, so dotfiles linked into place by tools such as
+GNU Stow work. After changing them, `sbxctl dotfiles` copies them into a sandbox again; files removed on the host stay
+in the sandbox. Everything you list is readable by whatever runs in the sandbox, so don't list credentials, such as
+`~/.config/github-copilot`, `~/.aws` or `~/.ssh`. Your config also needs the right tools in the image: a Neovim config
+using `vim.pack` needs Neovim 0.12, and plugins and language servers download from the network on first use, so their
+hosts must be in `allow`.
 
 `launch` pushes the repository's current branch into `~/<name>` in the sandbox (set another place with `-dir`),
 checked out and with your Git identity configured, and adds a remote named `sbx-myproj` to the host repository.
@@ -148,9 +201,9 @@ git log -p main..sbx-myproj/main          # review
 git merge sbx-myproj/main && git push     # with your usual credentials, on the host
 ```
 
-Fetching runs `git-upload-pack` in the sandbox through `git-remote-sbx`, which `task install:daemon` installs. It
-never changes the host's branches or work tree. To hand the sandbox more of your work, `git push sbx-myproj
-<branch>`.
+Fetching runs `git-upload-pack` in the sandbox through `git-remote-sbx`, which `wails3 task install:daemon`
+installs. It never changes the host's branches or work tree. To hand the sandbox more of your work, `git push
+sbx-myproj <branch>`.
 
 `sbxctl exec -- go test ./...` runs a command without a terminal and exits with its status.
 
@@ -166,9 +219,20 @@ A guest that reboots or powers off stops the same way. When the host shuts down,
 cleanly first; start them again afterwards. When sbxd starts, it removes jails, cgroups and directories that
 sandboxes no longer need, such as those of a destroy that was cut short.
 
-Sandboxes get 2 vCPUs, 2 GiB of memory and a 16 GiB root filesystem unless `-cpus`, `-memory` (MiB) and `-disk`
-(GiB) say otherwise. Memory is allocated as the guest uses it and the disk image is sparse, so generous values are
-cheap. Images built before exec support need rebuilding for `-repo`, `exec` and terminal resizing.
+## What a sandbox can access
+
+| | Inside the sandbox |
+| --- | --- |
+| Host files | None. There are no shared folders: only what sbx copies in at launch. |
+| Copied in at launch | The repository's history up to your current branch (not uncommitted changes, other branches or ignored files), your Git name and email in the repository's config, and the dotfiles you list. |
+| Credentials | None, unless you list them as dotfiles. Git credentials, SSH keys, cloud and registry logins stay on the host; the sandbox can't push anywhere you haven't allowed it to reach. |
+| Network | Only what its allowlist permits. Never the host (except its DNS resolver), other sandboxes, link-local addresses such as cloud metadata, or private ranges a name resolves to. |
+| The host repository | Nothing. Its commits reach the host only when you `git fetch`, into `refs/remotes/sbx-<name>/*`. |
+| Root in the guest | Allowed, if the image grants it (the examples give `dev` passwordless sudo). The VM is the boundary, so root in the guest changes nothing above. |
+
+Things that do cross the boundary, by design: what the guest writes to its console and network logs, the commits you
+fetch, and the output of `sbxctl exec`. Review fetched commits as you would a pull request from someone you don't
+know, including changes to build scripts, CI configuration and Git hooks you might run on the host.
 
 ## Environments from Dockerfiles
 
@@ -182,11 +246,40 @@ sbxctl shell <sandbox>
 
 `sbxctl build` runs `docker build` with your Docker, then streams the container's filesystem to sbxd, which packs it
 into an ext4 image with 2 GiB of free space. sbxd adds `sbx-init`, a small static init program, as the guest's PID 1.
-It mounts the kernel filesystems, reaps processes and serves shells and commands over vsock, so images need neither
-systemd nor anything else from sbx.
+It mounts the kernel filesystems, reaps processes, runs start scripts and serves shells and commands over vsock, so
+images need neither systemd nor anything else from sbx.
+
+What an image needs depends on what you use it for:
+
+| To use | The image needs |
+| --- | --- |
+| Booting at all | An x86_64 Linux userland. sbx-init replaces any init system, so systemd and `CMD`/`ENTRYPOINT` are not run. |
+| `sbxctl shell` and `exec` | A `USER` that exists in `/etc/passwd` (or a numeric UID, or none for root), with a home directory. The user's login shell from `/etc/passwd` is used if it exists, otherwise `/bin/bash` or `/bin/sh`. |
+| Copying a repository (`-repo`, `sbx.toml`) and `git fetch` | `git`, including `git-upload-pack` and `git-receive-pack` on the `PATH`, and `sh`. Git 2.28 or later, for `git init -b`. |
+| Dotfiles | `sh` and `tar`. |
+| Network access | Nothing in the image. The kernel configures the interface at boot, and sbx-init points `/etc/resolv.conf` at the sandbox's resolver. Images get no IPv6. |
+| Services at boot | Executables in `/etc/sbx/start.d/`; see below. |
+| Docker inside the sandbox | Docker's daemon and client, a start script for `dockerd`, and the user in the `docker` group; see below. |
+
+Images contain the `sbx-init` that was installed when they were built. After upgrading sbx, rebuild them to get
+sbx-init's new features; see [Upgrading](#upgrading).
 
 `sbxctl shell` opens a shell as the image's `USER`, in its `WORKDIR` and with its `ENV`, like `docker run -it`. The
 image's `CMD` and `ENTRYPOINT` are not run.
+
+To start services at boot, put executables in `/etc/sbx/start.d/`. sbx-init runs them as root in name order without
+waiting for them, with their output on the console (`sbxctl logs`). A script that starts a daemon should `exec` it in
+the foreground, so it stays a child of sbx-init and is stopped cleanly with the sandbox. sbx-init also mounts the
+unified cgroup hierarchy on `/sys/fs/cgroup`, so a Docker daemon can run inside a sandbox, for example for
+testcontainers. Start scripts aren't supervised: a service that exits stays stopped until the sandbox restarts, and
+the exit is logged to the console. Docker's images and containers count against the sandbox's `disk`.
+
+```dockerfile
+RUN apt-get update && apt-get install -y --no-install-recommends docker.io docker-cli
+COPY --chmod=0755 start-docker /etc/sbx/start.d/10-docker   # exec dockerd >>/var/log/dockerd.log 2>&1
+RUN usermod -aG docker dev
+LABEL sbx.network.allow="docker.io, *.docker.io, production.cloudfront.docker.com"
+```
 
 An environment sets the network access its sandboxes get by default with a label (see [Networking](#networking)):
 
@@ -240,6 +333,32 @@ removes private addresses from answers unless such an entry covers them. `*` doe
 
 `sbxctl logs -network <sandbox>`, and the Network tab in the app's logs panel, show which names a sandbox looked up
 and what was allowed or refused.
+
+## Upgrading
+
+After pulling a new version of sbx:
+
+```
+wails3 task install:daemon        # sbxd, sbxctl, git-remote-sbx and sbx-init
+sudo systemctl restart sbxd       # running sandboxes keep running and are re-attached
+```
+
+Then rebuild images (`sbxctl build` in a project with `build` set, or `wails3 task images:import` and
+`sbxctl build <name> <dir>`) so new sandboxes get the new sbx-init. Existing sandboxes keep the sbx-init they were
+created with; destroy and launch them again to update it. Their repository work survives only in commits you have
+fetched, so fetch first.
+
+## Known limitations
+
+- **Stopping a guest without sbx-init takes 30 seconds.** sbxd asks sbx-init to shut down over vsock. Other guests,
+  such as images that boot systemd, would need Ctrl-Alt-Del, which the guest kernel has no keyboard driver to
+  receive, so they are killed after 30 seconds, which can lose recent writes.
+- **Name, resources and network access are fixed at creation.** Destroy and launch again to change them.
+- **Space is only reclaimed by destroying.** See [Disk space](#disk-space).
+- **DNS allowlists are coarse.** Allowing a name allows its addresses, which CDNs share with other sites.
+- **Images are x86_64 only**, and every image is converted to ext4 with 2 GiB of free space before a sandbox grows it.
+- **The desktop app** can launch, start, stop and destroy sandboxes, but can't copy repositories or dotfiles into
+  them yet; use `sbxctl` for those.
 
 ## Project Structure
 

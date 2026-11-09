@@ -1,5 +1,6 @@
-// Command sbx-init is PID 1 in sandboxes built from container images. It mounts the kernel filesystems, reaps
-// orphaned processes, serves interactive shells on vsock, and shuts the VM down cleanly on Ctrl-Alt-Del.
+// Command sbx-init is PID 1 in sandboxes built from container images. It mounts the kernel filesystems, starts the
+// image's start scripts, reaps orphaned processes, serves shells and commands on vsock, and shuts the VM down
+// cleanly when asked.
 //
 // sbx copies it into every root filesystem built from a container image, so it must be statically linked: build
 // it with CGO_ENABLED=0.
@@ -38,6 +39,8 @@ func main() {
 
 	reaper := newReaper()
 	go reaper.run()
+
+	runStartScripts(startDir, cfg, reaper)
 
 	go func() {
 		err := serveVsock(api.ShellPort, func(conn *os.File) { serveShell(conn, cfg, reaper) })
@@ -127,6 +130,12 @@ func setup() error {
 
 	if err := os.Symlink("pts/ptmx", "/dev/ptmx"); err != nil {
 		return err
+	}
+
+	// Container runtimes such as Docker need the unified cgroup hierarchy. Without it everything else still works.
+	if err := unix.Mount("cgroup2", "/sys/fs/cgroup", "cgroup2", unix.MS_NOSUID|unix.MS_NODEV|unix.MS_NOEXEC,
+		"nsdelegate"); err != nil && !errors.Is(err, unix.EBUSY) {
+		log.Printf("mount /sys/fs/cgroup: %v", err)
 	}
 
 	if err := writeResolvConf(); err != nil {

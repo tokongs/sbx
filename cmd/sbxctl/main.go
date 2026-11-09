@@ -46,6 +46,8 @@ Sandboxes (referred to by ID or name; commands default to the sandbox of the nea
   destroy <sandbox>...                 stop sandboxes and delete them with their disks
   shell <sandbox>                      open a shell in a sandbox (exit the shell to leave)
   exec [-dir d] <sandbox> -- <cmd>...  run a command in a sandbox and exit with its status
+  dotfiles [<sandbox>]                 copy the dotfiles listed in ~/.config/sbx/config.toml
+                                       into a sandbox again; new sandboxes get them at launch
   logs [-network] <sandbox>            print a sandbox's console log, or with -network
                                        the names its DNS resolver allowed and refused
 
@@ -152,6 +154,8 @@ func run(ctx context.Context, c *api.Client, cmd string, args []string) error {
 		return destroy(ctx, c, args)
 	case "exec":
 		return execCmd(ctx, c, args)
+	case "dotfiles":
+		return dotfilesCmd(ctx, c, args)
 	case "completion":
 		if len(args) != 1 {
 			return errors.New("usage: completion <zsh|bash>")
