@@ -1,0 +1,54 @@
+# Sandbox for working on sbx itself.
+#
+#   sbxctl launch      create the "sbx" sandbox with a copy of the current branch (builds the image the first time)
+#   sbxctl shell       open a shell in it; the repository is in ~/sbx
+#   git fetch sbx-sbx  bring its commits back for review
+#   sbxctl destroy     delete it
+#
+# In the sandbox, `go test ./...`, `go vet ./...`, frontend checks (cd frontend && npm ci && npm run check) and
+# `wails3 task test:network` work. Launching VMs doesn't: sandboxes have no nested KVM, so sbxd, sbx-init and the
+# desktop app are tried out on the host.
+#
+# Claude Code (claude) and Codex (codex) are installed but not logged in. Log in inside the sandbox; the login stays
+# there until the sandbox is destroyed, and whatever runs in it can use it.
+
+name = "sbx"
+image = "sbx-dev"
+build = "images/dev"
+
+cpus = 4
+memory = 8192 # MiB
+disk = 24     # GiB
+
+allow = [
+  # Go modules, and the Go toolchains go.mod may ask for
+  "proxy.golang.org",
+  "sum.golang.org",
+  "storage.googleapis.com",
+
+  # Frontend packages
+  "registry.npmjs.org",
+
+  # GitHub, for Go modules fetched directly, tools and editor plugins
+  "github.com",
+  "*.github.com",
+  "*.githubusercontent.com",
+
+  # Docker Hub and Debian's mirror, for wails3 task test:network and image builds, which install packages in
+  # containers, and kernel sources for kernel builds
+  "docker.io",
+  "*.docker.io",
+  "production.cloudfront.docker.com",
+  "production.cloudflare.docker.com",
+  "deb.debian.org",
+  "cdn.kernel.org",
+
+  # The coding agents in the image: their APIs, and the sites they log in through
+  "api.anthropic.com",
+  "claude.ai",
+  "platform.claude.com",
+  "console.anthropic.com",
+  "api.openai.com",
+  "auth.openai.com",
+  "chatgpt.com",
+]

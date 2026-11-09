@@ -7,6 +7,7 @@ import (
 	"io"
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 )
 
@@ -56,7 +57,7 @@ func TestWriteDotfiles(t *testing.T) {
 	}
 
 	var buf bytes.Buffer
-	if err := writeDotfiles(&buf, home, []string{".config/nvim"}); err != nil {
+	if err := writeDotfiles(&buf, home, []dotfile{{".config/nvim", ".config/nvim"}}); err != nil {
 		t.Fatal(err)
 	}
 
@@ -89,7 +90,76 @@ func TestWriteDotfiles(t *testing.T) {
 		t.Error("followed a link back up the tree")
 	}
 
-	if err := writeDotfiles(io.Discard, home, []string{".missing"}); err == nil {
+	if err := writeDotfiles(io.Discard, home, []dotfile{{".missing", ".missing"}}); err == nil {
 		t.Error("a missing dotfile was accepted")
+	}
+}
+
+func TestParseDotfile(t *testing.T) {
+	home := "/home/me"
+
+	tests := map[string]dotfile{
+		"~/.config/nvim":                {".config/nvim", ".config/nvim"},
+		"~/.config/sbx/gh:~/.config/gh": {".config/sbx/gh", ".config/gh"},
+		".gitconfig.sandbox:.gitconfig": {".gitconfig.sandbox", ".gitconfig"},
+	}
+
+	for entry, want := range tests {
+		if got, err := parseDotfile(home, entry); err != nil || got != want {
+			t.Errorf("parseDotfile(%q) = %+v, %v; want %+v", entry, got, err, want)
+		}
+	}
+
+	// Both sides must stay inside the home directories.
+	for _, entry := range []string{"~/.config/gh:/etc/gh", "/etc/passwd:~/.passwd", "~/a:~/../b"} {
+		if _, err := parseDotfile(home, entry); err == nil {
+			t.Errorf("parseDotfile(%q) succeeded, want an error", entry)
+		}
+	}
+}
+
+func TestWriteDotfilesMapped(t *testing.T) {
+	home := t.TempDir()
+
+	if err := os.MkdirAll(filepath.Join(home, ".config", "sbx", "gh"), 0o700); err != nil {
+		t.Fatal(err)
+	}
+
+	writeFile(t, filepath.Join(home, ".config", "sbx", "gh", "hosts.yml"), "github.com:\n    oauth_token: x\n")
+
+	var buf bytes.Buffer
+	if err := writeDotfiles(&buf, home, []dotfile{{".config/sbx/gh", ".config/gh"}}); err != nil {
+		t.Fatal(err)
+	}
+
+	tr := tar.NewReader(&buf)
+	names := map[string]int64{}
+
+	for {
+		hdr, err := tr.Next()
+		if errors.Is(err, io.EOF) {
+			break
+		}
+
+		if err != nil {
+			t.Fatal(err)
+		}
+
+		names[hdr.Name] = hdr.Mode
+	}
+
+	// The host's directory arrives under the sandbox path, keeping its private permissions.
+	if mode, ok := names[".config/gh/hosts.yml"]; !ok {
+		t.Errorf("archive = %v, want .config/gh/hosts.yml", names)
+	} else if names[".config/gh/"] != 0o700 {
+		t.Errorf(".config/gh mode = %o, want 700", names[".config/gh/"])
+	} else if mode&0o077 != 0 {
+		t.Logf("hosts.yml mode %o is readable by others on the host", mode)
+	}
+
+	for name := range names {
+		if strings.HasPrefix(name, ".config/sbx") {
+			t.Errorf("archive has %s; the host path must not appear in the sandbox", name)
+		}
 	}
 }

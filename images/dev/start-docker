@@ -1,0 +1,4 @@
+#!/bin/sh
+# Starts the Docker daemon at boot, for testcontainers. sbx-init runs this as root from /etc/sbx/start.d; exec keeps
+# dockerd its child, so it is stopped cleanly when the sandbox shuts down. Logs: /var/log/dockerd.log.
+exec dockerd --log-level=warn >>/var/log/dockerd.log 2>&1

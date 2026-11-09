@@ -19,7 +19,7 @@ import (
 // apply to every sandbox the user launches.
 type userConfig struct {
 	// Dotfiles are files and directories under the home directory that are copied into every new sandbox, to the
-	// same place under the sandbox user's home, such as "~/.config/nvim". Everything listed is readable by whatever
+	// same place under the sandbox user's home, such as "~/.config/nvim", or elsewhere with "host:sandbox". Everything listed is readable by whatever
 	// runs in the sandbox, so don't list credentials.
 	Dotfiles []string `toml:"dotfiles"`
 
@@ -102,21 +102,21 @@ func copyDotfiles(ctx context.Context, c *api.Client, ref string, entries []stri
 		return err
 	}
 
-	var rels []string
+	var files []dotfile
 
 	for _, e := range entries {
-		rel, err := homeRelative(home, e)
+		f, err := parseDotfile(home, e)
 		if err != nil {
 			return err
 		}
 
-		rels = append(rels, rel)
+		files = append(files, f)
 	}
 
 	pr, pw := io.Pipe()
 
 	go func() {
-		pw.CloseWithError(writeDotfiles(pw, home, rels))
+		pw.CloseWithError(writeDotfiles(pw, home, files))
 	}()
 
 	var stderr strings.Builder
@@ -159,13 +159,40 @@ func homeRelative(home, entry string) (string, error) {
 	return rel, nil
 }
 
-// writeDotfiles writes a tar archive of rels, paths relative to home. Symbolic links are followed, so dotfiles
+// dotfile is a file or directory to copy: src on the host and dst in the sandbox, both relative to the home
+// directories.
+type dotfile struct {
+	src, dst string
+}
+
+// parseDotfile parses a dotfiles entry: a path, copied to the same place in the sandbox, or "host:sandbox" to copy
+// it elsewhere, such as "~/.config/sbx/gh:~/.config/gh" to give the sandbox its own GitHub CLI config.
+func parseDotfile(home, entry string) (dotfile, error) {
+	src, dst, mapped := strings.Cut(entry, ":")
+	if !mapped {
+		dst = src
+	}
+
+	srcRel, err := homeRelative(home, src)
+	if err != nil {
+		return dotfile{}, err
+	}
+
+	dstRel, err := homeRelative(home, dst)
+	if err != nil {
+		return dotfile{}, err
+	}
+
+	return dotfile{src: srcRel, dst: dstRel}, nil
+}
+
+// writeDotfiles writes a tar archive of files, each under its sandbox path. Symbolic links are followed, so dotfiles
 // managed by tools that link them into place, such as GNU Stow, arrive as the files they point to.
-func writeDotfiles(w io.Writer, home string, rels []string) error {
+func writeDotfiles(w io.Writer, home string, files []dotfile) error {
 	tw := tar.NewWriter(w)
 
-	for _, rel := range rels {
-		if err := addDotfile(tw, filepath.Join(home, rel), rel, map[string]bool{}); err != nil {
+	for _, f := range files {
+		if err := addDotfile(tw, filepath.Join(home, f.src), filepath.ToSlash(f.dst), map[string]bool{}); err != nil {
 			return err
 		}
 	}
