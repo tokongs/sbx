@@ -10,16 +10,19 @@ import (
 	"log"
 	"net"
 	"net/http"
+	"net/netip"
 	"os"
 	"os/signal"
 	"os/user"
 	"path/filepath"
 	"strconv"
+	"strings"
 	"syscall"
 	"time"
 
 	"github.com/tokongs/sbx/internal/api"
 	"github.com/tokongs/sbx/internal/daemon"
+	"github.com/tokongs/sbx/internal/network"
 	"github.com/tokongs/sbx/internal/registry"
 	"github.com/tokongs/sbx/internal/sandbox"
 )
@@ -29,13 +32,21 @@ func main() {
 	group := flag.String("group", "sbx", "group allowed to use the socket")
 	dataDir := flag.String("data", envOr("SBX_DATA_DIR", "/var/lib/sbx"), "directory for images and sandbox state")
 	initBin := flag.String("init", envOr("SBX_INIT", defaultInitBin), "static sbx-init program for container rootfs")
+	subnet := flag.String("subnet", network.DefaultSubnet.String(), "IPv4 range for sandbox addresses (a /30 each)")
+	dnsServers := flag.String("dns", "", "comma-separated DNS servers (host:port) sandboxes' resolvers forward to "+
+		"(default: those in /etc/resolv.conf)")
 	flag.Parse()
 
 	if os.Geteuid() != 0 {
 		log.Print("warning: not running as root; launching sandboxes through the jailer will fail")
 	}
 
-	if err := run(*socket, *group, *dataDir, *initBin); err != nil {
+	netCfg, err := networkConfig(*subnet, *dnsServers)
+	if err != nil {
+		log.Fatal(err)
+	}
+
+	if err := run(*socket, *group, *dataDir, *initBin, netCfg); err != nil {
 		log.Fatal(err)
 	}
 }
@@ -43,7 +54,24 @@ func main() {
 // defaultInitBin is where task install:daemon installs sbx-init.
 const defaultInitBin = "/usr/local/lib/sbx/sbx-init"
 
-func run(socket, group, dataDir, initBin string) error {
+func networkConfig(subnet, dnsServers string) (network.Config, error) {
+	prefix, err := netip.ParsePrefix(subnet)
+	if err != nil {
+		return network.Config{}, fmt.Errorf("-subnet: %w", err)
+	}
+
+	cfg := network.Config{Subnet: prefix, TapUID: sandbox.JailerUID, TapGID: sandbox.JailerGID}
+
+	for s := range strings.SplitSeq(dnsServers, ",") {
+		if s = strings.TrimSpace(s); s != "" {
+			cfg.Upstream = append(cfg.Upstream, s)
+		}
+	}
+
+	return cfg, nil
+}
+
+func run(socket, group, dataDir, initBin string, netCfg network.Config) error {
 	events := daemon.NewBroker()
 
 	reg, err := registry.New(registry.Config{
@@ -56,7 +84,13 @@ func run(socket, group, dataDir, initBin string) error {
 		return err
 	}
 
-	mgr := sandbox.New(reg)
+	// Sandboxes without network access work even if the host can't network sandboxes.
+	netMgr, netErr := network.New(netCfg)
+	if netErr != nil {
+		log.Printf("sandbox networking is unavailable: %v", netErr)
+	}
+
+	mgr := sandbox.New(reg, netMgr, netErr)
 
 	ln, err := listen(socket, group)
 	if err != nil {

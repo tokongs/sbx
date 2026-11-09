@@ -85,3 +85,15 @@ func writeFile(t *testing.T, path, content string) {
 		t.Fatal(err)
 	}
 }
+
+func TestResolvConf(t *testing.T) {
+	pnp := "#MANUAL\nnameserver 10.234.0.1\nnameserver 0.0.0.0\nbootserver 10.234.0.1\n"
+
+	if got, want := resolvConf(pnp), "nameserver 10.234.0.1\n"; got != want {
+		t.Errorf("resolvConf() = %q, want %q", got, want)
+	}
+
+	if got := resolvConf("#MANUAL\n"); got != "" {
+		t.Errorf("resolvConf() without nameservers = %q, want empty", got)
+	}
+}

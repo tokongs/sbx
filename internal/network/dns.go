@@ -1,0 +1,204 @@
+package network
+
+import (
+	"fmt"
+	"io"
+	"net"
+	"net/netip"
+	"strings"
+	"sync"
+	"time"
+
+	"github.com/miekg/dns"
+)
+
+// resolver is a sandbox's DNS server. It answers only for names the sandbox's policy allows, and before answering it
+// lets the sandbox connect to the addresses it hands out. Sandboxes can't use other DNS servers, so these are the
+// only names they can reach.
+type resolver struct {
+	policy   Policy
+	guestIP  netip.Addr
+	upstream []string
+	// allow lets the sandbox connect to addrs on ports.
+	allow func(addrs []netip.Addr, ports []uint16) error
+
+	logMu sync.Mutex
+	log   io.Writer
+
+	servers []*dns.Server
+}
+
+// serve starts answering queries on addr's port 53, over UDP and TCP.
+func (r *resolver) serve(addr netip.Addr) error {
+	hostPort := net.JoinHostPort(addr.String(), "53")
+
+	pc, err := net.ListenPacket("udp4", hostPort)
+	if err != nil {
+		return fmt.Errorf("listen for DNS on %s: %w", hostPort, err)
+	}
+
+	ln, err := net.Listen("tcp4", hostPort)
+	if err != nil {
+		pc.Close()
+		return fmt.Errorf("listen for DNS on %s: %w", hostPort, err)
+	}
+
+	r.servers = []*dns.Server{
+		{PacketConn: pc, Handler: r},
+		{Listener: ln, Handler: r},
+	}
+
+	for _, s := range r.servers {
+		go s.ActivateAndServe()
+	}
+
+	return nil
+}
+
+func (r *resolver) close() {
+	for _, s := range r.servers {
+		s.Shutdown()
+	}
+}
+
+func (r *resolver) ServeDNS(w dns.ResponseWriter, q *dns.Msg) {
+	w.WriteMsg(r.answer(w.RemoteAddr(), q))
+}
+
+func (r *resolver) answer(from net.Addr, q *dns.Msg) *dns.Msg {
+	if len(q.Question) != 1 {
+		return rcode(q, dns.RcodeFormatError)
+	}
+
+	// Only the sandbox this resolver belongs to may use it, as its answers open that sandbox's firewall.
+	if src, ok := addrOf(from); !ok || src != r.guestIP {
+		return rcode(q, dns.RcodeRefused)
+	}
+
+	question := q.Question[0]
+	name := strings.TrimSuffix(strings.ToLower(question.Name), ".")
+	ports := r.policy.NamePorts(name)
+
+	if ports == nil && !r.policy.All() {
+		r.logf("DENY  %s (not in allowlist)", name)
+		return rcode(q, dns.RcodeRefused)
+	}
+
+	switch question.Qtype {
+	case dns.TypeAAAA, dns.TypeHTTPS, dns.TypeSVCB:
+		// Sandboxes have no IPv6, and HTTPS and SVCB records can carry address hints that would skip the A lookup
+		// that opens the firewall. An empty answer makes clients fall back to A records.
+		return rcode(q, dns.RcodeSuccess)
+	}
+
+	resp, err := r.exchange(q)
+	if err != nil {
+		r.logf("ERROR %s: %v", name, err)
+		return rcode(q, dns.RcodeServerFailure)
+	}
+
+	// Names allowed only through "*" need nothing opened: the firewall already accepts every public address.
+	if ports == nil || question.Qtype != dns.TypeA {
+		return resp
+	}
+
+	var addrs []netip.Addr
+
+	answers := resp.Answer[:0]
+
+	for _, rr := range resp.Answer {
+		if a, ok := rr.(*dns.A); ok {
+			addr, ok := netip.AddrFromSlice(a.A.To4())
+			if !ok || neverReachable(addr) {
+				continue
+			}
+
+			addrs = append(addrs, addr)
+		}
+
+		answers = append(answers, rr)
+	}
+
+	resp.Answer = answers
+
+	// Open the firewall before answering, so the sandbox's first connection already gets through.
+	if err := r.allow(addrs, ports); err != nil {
+		r.logf("ERROR %s: allow %v: %v", name, addrs, err)
+		return rcode(q, dns.RcodeServerFailure)
+	}
+
+	r.logf("ALLOW %s -> %s (ports %s)", name, joinAddrs(addrs), joinPorts(ports))
+
+	return resp
+}
+
+// exchange forwards a query to the host's DNS servers, over TCP if the UDP answer was truncated.
+func (r *resolver) exchange(q *dns.Msg) (*dns.Msg, error) {
+	var lastErr error = fmt.Errorf("no upstream DNS servers")
+
+	for _, server := range r.upstream {
+		c := &dns.Client{Timeout: 5 * time.Second}
+
+		resp, _, err := c.Exchange(q, server)
+		if err == nil && resp.Truncated {
+			c.Net = "tcp"
+			resp, _, err = c.Exchange(q, server)
+		}
+
+		if err == nil {
+			return resp, nil
+		}
+
+		lastErr = err
+	}
+
+	return nil, lastErr
+}
+
+func (r *resolver) logf(format string, args ...any) {
+	if r.log == nil {
+		return
+	}
+
+	r.logMu.Lock()
+	defer r.logMu.Unlock()
+
+	fmt.Fprintf(r.log, "%s %s\n", time.Now().Format(time.RFC3339), fmt.Sprintf(format, args...))
+}
+
+// rcode returns an answer to q with no records.
+func rcode(q *dns.Msg, code int) *dns.Msg {
+	m := new(dns.Msg).SetRcode(q, code)
+	m.RecursionAvailable = true
+
+	return m
+}
+
+func addrOf(a net.Addr) (netip.Addr, bool) {
+	ap, err := netip.ParseAddrPort(a.String())
+	if err != nil {
+		return netip.Addr{}, false
+	}
+
+	return ap.Addr().Unmap(), true
+}
+
+// neverReachable reports whether an address is on the host or its links, which no rule can open. It matches the
+// never4 set in the base ruleset.
+func neverReachable(a netip.Addr) bool {
+	return !a.Is4() || a.IsLoopback() || a.IsUnspecified() || a.IsLinkLocalUnicast() || a.IsMulticast() ||
+		a.As4()[0] == 0 || a.As4()[0] >= 240
+}
+
+func joinAddrs(addrs []netip.Addr) string {
+	if len(addrs) == 0 {
+		return "no addresses"
+	}
+
+	s := make([]string, len(addrs))
+	for i, a := range addrs {
+		s[i] = a.String()
+	}
+
+	return strings.Join(s, ", ")
+}

@@ -10,6 +10,7 @@ import (
 	"os"
 	"os/signal"
 	"path/filepath"
+	"slices"
 	"strings"
 	"text/tabwriter"
 	"time"
@@ -34,10 +35,15 @@ Images:
 
 Sandboxes:
   ps                                   list sandboxes
-  launch <kernel> <rootfs>             boot a sandbox (image IDs or names)
+  launch [-allow list | -no-network] <kernel> <rootfs>
+                                       boot a sandbox (image IDs or names). -allow sets the
+                                       hosts it may reach, e.g. "github.com,*.golang.org,
+                                       github.com:22,203.0.113.0/24" or "*"; the default is
+                                       the rootfs image's own list. See "Networking" in the README
   stop <sandbox>                       stop a sandbox
   shell <sandbox>                      open a shell in a sandbox (exit the shell to leave)
-  logs <sandbox>                       print a sandbox's console log
+  logs [-network] <sandbox>            print a sandbox's console log, or with -network
+                                       the names its DNS resolver allowed and refused
 
 Other:
   completion <zsh|bash>                print a shell completion script
@@ -117,11 +123,7 @@ func run(ctx context.Context, c *api.Client, cmd string, args []string) error {
 	case "ps":
 		return listSandboxes(ctx, c)
 	case "launch":
-		if len(args) != 2 {
-			return errors.New("usage: launch <kernel> <rootfs>")
-		}
-
-		return launch(ctx, c, args[0], args[1])
+		return launch(ctx, c, args)
 	case "stop":
 		if len(args) != 1 {
 			return errors.New("usage: stop <sandbox>")
@@ -146,18 +148,7 @@ func run(ctx context.Context, c *api.Client, cmd string, args []string) error {
 
 		return nil
 	case "logs":
-		if len(args) != 1 {
-			return errors.New("usage: logs <sandbox>")
-		}
-
-		out, err := c.Console(ctx, args[0], 1<<20)
-		if err != nil {
-			return err
-		}
-
-		fmt.Print(out)
-
-		return nil
+		return logs(ctx, c, args)
 	case "shell":
 		if len(args) != 1 {
 			return errors.New("usage: shell <sandbox>")
@@ -252,17 +243,50 @@ func listSandboxes(ctx context.Context, c *api.Client) error {
 	}
 
 	tw := tabwriter.NewWriter(os.Stdout, 0, 0, 2, ' ', 0)
-	fmt.Fprintln(tw, "ID\tSTATE\tPID\tSTARTED\tERROR")
+	fmt.Fprintln(tw, "ID\tSTATE\tSTARTED\tADDRESS\tNETWORK\tERROR")
 
 	for _, sb := range sandboxes {
-		fmt.Fprintf(tw, "%s\t%s\t%d\t%s\t%s\n",
-			sb.ID, sb.State, sb.PID, sb.StartedAt.Local().Format(time.DateTime), sb.Error)
+		addr := "-"
+		if sb.Interface != nil {
+			addr = sb.Interface.GuestIP
+		}
+
+		fmt.Fprintf(tw, "%s\t%s\t%s\t%s\t%s\t%s\n", sb.ID, sb.State, sb.StartedAt.Local().Format(time.DateTime),
+			addr, describeNetwork(sb.Network), sb.Error)
 	}
 
 	return tw.Flush()
 }
 
-func launch(ctx context.Context, c *api.Client, kernelRef, rootfsRef string) error {
+const launchUsage = "usage: launch [-allow list | -no-network] <kernel> <rootfs>"
+
+func launch(ctx context.Context, c *api.Client, args []string) error {
+	flags := flag.NewFlagSet("launch", flag.ContinueOnError)
+	allow := flags.String("allow", "", "comma-separated hosts the sandbox may reach, replacing the image's list")
+	noNetwork := flags.Bool("no-network", false, "allow no network access")
+	flags.Usage = func() { fmt.Fprintln(os.Stderr, launchUsage) }
+
+	if err := flags.Parse(args); err != nil {
+		return err
+	}
+
+	if flags.NArg() != 2 {
+		return errors.New(launchUsage)
+	}
+
+	var network *api.Network
+
+	switch {
+	case *noNetwork && *allow != "":
+		return errors.New("-allow and -no-network can't be combined")
+	case *noNetwork:
+		network = &api.Network{Allow: []string{}}
+	case *allow != "":
+		network = &api.Network{Allow: strings.Split(*allow, ",")}
+	}
+
+	kernelRef, rootfsRef := flags.Arg(0), flags.Arg(1)
+
 	kernel, err := resolveImage(ctx, c, api.ImageKindKernel, kernelRef)
 	if err != nil {
 		return err
@@ -273,14 +297,58 @@ func launch(ctx context.Context, c *api.Client, kernelRef, rootfsRef string) err
 		return err
 	}
 
-	sb, err := c.Launch(ctx, api.LaunchRequest{KernelID: kernel.ID, RootfsID: rootfs.ID})
+	sb, err := c.Launch(ctx, api.LaunchRequest{KernelID: kernel.ID, RootfsID: rootfs.ID, Network: network})
 	if err != nil {
 		return err
 	}
 
+	if sb.Interface != nil {
+		fmt.Fprintf(os.Stderr, "network: %s (address %s)\n", describeNetwork(sb.Network), sb.Interface.GuestIP)
+	} else {
+		fmt.Fprintln(os.Stderr, "network: none")
+	}
 	fmt.Println(sb.ID)
 
 	return nil
+}
+
+func logs(ctx context.Context, c *api.Client, args []string) error {
+	flags := flag.NewFlagSet("logs", flag.ContinueOnError)
+	network := flags.Bool("network", false, "show the names the sandbox's DNS resolver allowed and refused")
+
+	if err := flags.Parse(args); err != nil {
+		return err
+	}
+
+	if flags.NArg() != 1 {
+		return errors.New("usage: logs [-network] <sandbox>")
+	}
+
+	read := c.Console
+	if *network {
+		read = c.NetworkLog
+	}
+
+	out, err := read(ctx, flags.Arg(0), 1<<20)
+	if err != nil {
+		return err
+	}
+
+	fmt.Print(out)
+
+	return nil
+}
+
+// describeNetwork summarizes a sandbox's network access.
+func describeNetwork(n api.Network) string {
+	switch {
+	case len(n.Allow) == 0:
+		return "none"
+	case slices.Contains(n.Allow, "*"):
+		return "all"
+	}
+
+	return strings.Join(n.Allow, ",")
 }
 
 // resolveImage finds an image by full ID, unique ID prefix or name.

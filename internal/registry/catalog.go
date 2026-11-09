@@ -126,7 +126,7 @@ func (r *Registry) InstallFromCatalog(ctx context.Context, entry api.CatalogEntr
 	}
 	defer f.Close()
 
-	return r.add(entry.Kind, entry.Name, entry.URL, "", f)
+	return r.add(entry.Kind, entry.Name, entry.URL, imageMeta{}, f)
 }
 
 // pickCIVersion returns the newest CI version (e.g. "v1.15") that is not newer than the installed Firecracker,

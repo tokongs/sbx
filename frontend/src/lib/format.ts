@@ -63,3 +63,16 @@ export function describeSource(source: string): string {
 
   return source;
 }
+
+/** splitList splits a comma- or whitespace-separated list, dropping empty entries. */
+export function splitList(s: string): string[] {
+  return s.split(/[\s,]+/).filter(Boolean);
+}
+
+/** describeNetwork summarizes a network allowlist. */
+export function describeNetwork(allow: string[] | null | undefined): string {
+  if (!allow?.length) return "no network";
+  if (allow.includes("*")) return "full network";
+
+  return `network: ${allow.join(", ")}`;
+}

@@ -73,6 +73,19 @@ tasks:
       - "{{.BIN_DIR}}/sbxctl import kernel sbx-kernel {{.IMAGES_DIR}}/vmlinux"
       - "{{.BIN_DIR}}/sbxctl build sbx-rootfs images/rootfs"
 
+  test:network:
+    summary: >-
+      Runs the sandbox networking integration test as root in a throwaway Docker container, against real nftables
+      rules and DNS
+    vars:
+      DIR: "{{.ROOT_DIR}}/out/test"
+    cmds:
+      - CGO_ENABLED=0 go test -c -tags integration -o {{.DIR}}/network.test ./internal/network
+      - >-
+        docker run --rm --cap-add NET_ADMIN --cap-add SYS_ADMIN --device /dev/net/tun -v {{.DIR}}:/t:ro debian:trixie
+        sh -c 'apt-get update -qq >/dev/null && apt-get install -y -qq --no-install-recommends nftables iproute2 curl
+        ca-certificates >/dev/null && /t/network.test -test.v -test.run TestIntegration'
+
   example:go:
     summary: Builds examples/go into a rootfs named "go-dev", replacing an old one
     deps: [build:daemon]

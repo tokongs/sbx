@@ -3,7 +3,14 @@
   import { Clipboard } from "@wailsio/runtime";
   import { SandboxService } from "../bindings/github.com/tokongs/sbx/";
   import { ImageKind, type Image, type Sandbox } from "../bindings/github.com/tokongs/sbx/internal/api/models";
-  import { cleanError, errorMessage, formatDuration, formatTime } from "./lib/format";
+  import {
+    cleanError,
+    describeNetwork,
+    errorMessage,
+    formatDuration,
+    formatTime,
+    splitList,
+  } from "./lib/format";
   import Icon from "./lib/Icon.svelte";
   import ConsolePanel from "./ConsolePanel.svelte";
 
@@ -38,6 +45,19 @@
   let consoleFor = $derived(sandboxes.find((s) => s.id === consoleID));
   let now = $state(Date.now());
 
+  // The network allowlist to launch with, filled from the chosen environment's default.
+  let allowText = $state("");
+  let allowFilledFor = "";
+  let rootfs = $derived(rootfses.find((r) => r.id === rootfsID));
+  let defaultAllow = $derived((rootfs?.networkAllow ?? []).join(", "));
+
+  $effect(() => {
+    if (rootfsID !== allowFilledFor) {
+      allowFilledFor = rootfsID;
+      allowText = defaultAllow;
+    }
+  });
+
   // Keep the selection valid as images come and go, preferring the last one used.
   $effect(() => {
     if (!kernels.some((k) => k.id === kernelID)) kernelID = kernels[0]?.id ?? "";
@@ -59,7 +79,7 @@
     error = "";
 
     try {
-      await SandboxService.LaunchSandbox(kernelID, rootfsID);
+      await SandboxService.LaunchSandbox(kernelID, rootfsID, { allow: splitList(allowText) });
       localStorage.setItem(lastKernelKey, kernelID);
       localStorage.setItem(lastRootfsKey, rootfsID);
       await onchange();
@@ -135,6 +155,23 @@
             {launching ? "Launching…" : "Launch"}
           </button>
         </div>
+
+        <label class="field network">
+          <span>
+            Network access
+            {#if allowText.trim() !== defaultAllow}
+              <button type="button" class="link" onclick={() => (allowText = defaultAllow)}>
+                Reset to {rootfs?.name}'s default
+              </button>
+            {/if}
+          </span>
+          <input type="text" bind:value={allowText} placeholder="No network" spellcheck="false" />
+        </label>
+        <p class="muted small hint">
+          Hosts the sandbox may reach, such as <code>github.com</code>, <code>*.golang.org</code>,
+          <code>github.com:22</code> or <code>203.0.113.0/24</code>. Without a port, 80 and 443 are allowed. Use
+          <code>*</code> for every public address, or leave empty for no network device at all.
+        </p>
       {/if}
 
       {#if error}
@@ -161,6 +198,8 @@
                 {imageName(sb.rootfsId)} · {imageName(sb.kernelId)} · up {formatDuration(
                   now - new Date(sb.startedAt).getTime(),
                 )}
+                · <span title={sb.network?.allow?.join("\n") ?? ""}>{describeNetwork(sb.network?.allow)}</span>
+                {#if sb.interface}· <span class="mono selectable">{sb.interface.guestIp}</span>{/if}
               </span>
             </div>
             <div class="row-actions">
@@ -172,7 +211,7 @@
                 <Icon name={copied === sb.id ? "check" : "terminal"} />
                 {copied === sb.id ? "Copied" : "Shell"}
               </button>
-              <button class="btn btn-sm" onclick={() => (consoleID = sb.id)}><Icon name="log" /> Console</button>
+              <button class="btn btn-sm" onclick={() => (consoleID = sb.id)}><Icon name="log" /> Logs</button>
               <button class="btn btn-sm btn-danger" onclick={() => stop(sb)} disabled={stopping[sb.id]}>
                 <Icon name="stop" />
                 {stopping[sb.id] ? "Stopping…" : "Stop"}
@@ -203,7 +242,7 @@
               {/if}
             </div>
             <div class="row-actions">
-              <button class="btn btn-sm" onclick={() => (consoleID = sb.id)}><Icon name="log" /> Console</button>
+              <button class="btn btn-sm" onclick={() => (consoleID = sb.id)}><Icon name="log" /> Logs</button>
             </div>
           </li>
         {/each}

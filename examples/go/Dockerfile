@@ -4,7 +4,9 @@
 #   sbxctl launch sbx-kernel go-dev
 #   sbxctl shell <sandbox>
 #
-# Sandboxes have no network, so everything is installed here at build time.
+# Everything is installed at build time. Sandboxes from this image may reach the Go module proxy and checksum
+# database, GitHub (including git over ssh) and Debian's mirrors by default; override that with
+# sbxctl launch -allow ... or in the app.
 
 FROM golang:1.27-trixie
 
@@ -36,3 +38,6 @@ WORKDIR /home/dev/src/hello
 RUN go build ./... && go vet ./...
 
 ENV EDITOR=nvim
+
+LABEL sbx.network.allow="proxy.golang.org, sum.golang.org, storage.googleapis.com, github.com, github.com:22, \
+*.github.com, *.githubusercontent.com, deb.debian.org"

@@ -4,6 +4,8 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"slices"
+	"strings"
 	"time"
 
 	"github.com/tokongs/sbx/internal/api"
@@ -79,6 +81,33 @@ func completions(ctx context.Context, c *api.Client, words []string) []candidate
 		return buildCandidates(words[1:])
 	}
 
+	// Commands that take flags before their arguments.
+	switch cmd {
+	case "launch":
+		switch argPosition(words[1:], "-allow") {
+		case -1:
+			return []candidate{
+				{"-allow", "hosts the sandbox may reach, e.g. github.com,*.golang.org"},
+				{"-no-network", "allow no network access"},
+			}
+		case 1:
+			return imageCandidates(ctx, c, api.ImageKindKernel)
+		case 2:
+			return imageCandidates(ctx, c, api.ImageKindRootfs)
+		}
+
+		return nil
+	case "logs":
+		switch argPosition(words[1:]) {
+		case -1:
+			return []candidate{{"-network", "show allowed and refused connections"}}
+		case 1:
+			return sandboxCandidates(ctx, c, true)
+		}
+
+		return nil
+	}
+
 	switch {
 	case cmd == "images" && pos == 1, cmd == "import" && pos == 1, cmd == "download" && pos == 1:
 		return []candidate{
@@ -91,19 +120,38 @@ func completions(ctx context.Context, c *api.Client, words []string) []candidate
 		return catalogCandidates(ctx, c)
 	case cmd == "rm" && pos == 1:
 		return imageCandidates(ctx, c, "")
-	case cmd == "launch" && pos == 1:
-		return imageCandidates(ctx, c, api.ImageKindKernel)
-	case cmd == "launch" && pos == 2:
-		return imageCandidates(ctx, c, api.ImageKindRootfs)
 	case (cmd == "stop" || cmd == "shell") && pos == 1:
 		return sandboxCandidates(ctx, c, false)
-	case cmd == "logs" && pos == 1:
-		return sandboxCandidates(ctx, c, true)
 	case cmd == "completion" && pos == 1:
 		return []candidate{{"zsh", ""}, {"bash", ""}}
 	}
 
 	return nil
+}
+
+// argPosition returns the 1-based position among a command's arguments of the last of args, the word being
+// completed, skipping flags and the values of valueFlags. It returns -1 when that word is a flag and 0 when it is a
+// flag's value.
+func argPosition(args []string, valueFlags ...string) int {
+	pos := 0
+
+	for i := 0; i < len(args)-1; i++ {
+		switch {
+		case slices.Contains(valueFlags, args[i]):
+			if i++; i == len(args)-1 {
+				return 0
+			}
+		case strings.HasPrefix(args[i], "-"):
+		default:
+			pos++
+		}
+	}
+
+	if strings.HasPrefix(args[len(args)-1], "-") {
+		return -1
+	}
+
+	return pos + 1
 }
 
 // buildCandidates completes "build [-f Dockerfile] <name> <context>": a file after -f, and a directory for the context.

@@ -46,7 +46,8 @@ func NewServer(reg *registry.Registry, mgr *sandbox.Manager, events *Broker) *Se
 	s.mux.HandleFunc("POST /v1/sandboxes", s.launch)
 	s.mux.HandleFunc("POST /v1/sandboxes/{id}/stop", s.stop)
 	s.mux.HandleFunc("GET /v1/sandboxes/{id}/shell", s.shell)
-	s.mux.HandleFunc("GET /v1/sandboxes/{id}/console", s.console)
+	s.mux.HandleFunc("GET /v1/sandboxes/{id}/console", s.logHandler(s.sandboxes.Console))
+	s.mux.HandleFunc("GET /v1/sandboxes/{id}/network", s.logHandler(s.sandboxes.NetworkLog))
 	s.mux.HandleFunc("GET /v1/events", s.streamEvents)
 
 	return s
@@ -173,7 +174,7 @@ func (s *Server) launch(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	sb, err := s.sandboxes.Launch(req.KernelID, req.RootfsID)
+	sb, err := s.sandboxes.Launch(req.KernelID, req.RootfsID, req.Network)
 	if err != nil {
 		writeError(w, err)
 		return
@@ -191,9 +192,15 @@ func (s *Server) stop(w http.ResponseWriter, r *http.Request) {
 	w.WriteHeader(http.StatusNoContent)
 }
 
-// console returns the end of a sandbox's console log as plain text. The tail query parameter sets how many bytes,
+// logHandler serves the end of one of a sandbox's logs as plain text. The tail query parameter sets how many bytes,
 // up to 1 MiB.
-func (s *Server) console(w http.ResponseWriter, r *http.Request) {
+func (s *Server) logHandler(read func(id string, limit int64) ([]byte, error)) http.HandlerFunc {
+	return func(w http.ResponseWriter, r *http.Request) {
+		serveLog(w, r, read)
+	}
+}
+
+func serveLog(w http.ResponseWriter, r *http.Request, read func(id string, limit int64) ([]byte, error)) {
 	tail := int64(64 << 10)
 
 	if t := r.URL.Query().Get("tail"); t != "" {
@@ -206,7 +213,7 @@ func (s *Server) console(w http.ResponseWriter, r *http.Request) {
 		tail = min(n, 1<<20)
 	}
 
-	data, err := s.sandboxes.Console(r.PathValue("id"), tail)
+	data, err := read(r.PathValue("id"), tail)
 	if err != nil {
 		writeError(w, err)
 		return

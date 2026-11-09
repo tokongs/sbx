@@ -12,8 +12,10 @@ import (
 	"os/exec"
 	"path/filepath"
 	"strings"
+	"unicode"
 
 	"github.com/tokongs/sbx/internal/api"
+	"github.com/tokongs/sbx/internal/network"
 )
 
 // containerHeadroom is extra free space in root filesystems built from container images, for the work done in them.
@@ -37,6 +39,11 @@ func (r *Registry) AddContainer(
 	initProgram, err := os.ReadFile(r.initBin)
 	if err != nil {
 		return api.Image{}, fmt.Errorf("read sbx-init (install it with task install:daemon): %w", err)
+	}
+
+	networkAllow := splitList(cfg.Labels[api.NetworkAllowLabel])
+	if _, err := network.ParsePolicy(networkAllow); err != nil {
+		return api.Image{}, api.Invalidf("label %s: %v", api.NetworkAllowLabel, err)
 	}
 
 	if r.nameTaken(api.ImageKindRootfs, name) {
@@ -87,7 +94,7 @@ func (r *Registry) AddContainer(
 	}
 	defer f.Close()
 
-	return r.add(api.ImageKindRootfs, name, source, api.SbxInit, f)
+	return r.add(api.ImageKindRootfs, name, source, imageMeta{init: api.SbxInit, networkAllow: networkAllow}, f)
 }
 
 // prepareContainerRoot turns an unpacked container filesystem into one sbx-init can boot. The tree comes from an
@@ -114,11 +121,7 @@ func prepareContainerRoot(dir string, cfg api.ContainerConfig, initProgram []byt
 		return err
 	}
 
-	files := []struct {
-		path string
-		data []byte
-		mode fs.FileMode
-	}{
+	files := []rootFile{
 		{api.SbxInit, initProgram, 0o755},
 		{api.ImageConfigPath, cfgJSON, 0o644},
 		// Docker manages these while a container runs, so exports hold empty placeholders.
@@ -145,4 +148,16 @@ func prepareContainerRoot(dir string, cfg api.ContainerConfig, initProgram []byt
 	}
 
 	return nil
+}
+
+// rootFile is a file sbx writes into a container's filesystem.
+type rootFile struct {
+	path string
+	data []byte
+	mode fs.FileMode
+}
+
+// splitList splits a comma- or whitespace-separated list, dropping empty entries.
+func splitList(s string) []string {
+	return strings.FieldsFunc(s, func(r rune) bool { return r == ',' || unicode.IsSpace(r) })
 }

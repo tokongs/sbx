@@ -1,7 +1,7 @@
 <script lang="ts">
   import { ImageService } from "../bindings/github.com/tokongs/sbx/";
   import type { Image } from "../bindings/github.com/tokongs/sbx/internal/api/models";
-  import { describeSource, errorMessage, formatSize, formatTime } from "./lib/format";
+  import { describeNetwork, describeSource, errorMessage, formatSize, formatTime } from "./lib/format";
   import Icon from "./lib/Icon.svelte";
 
   let {
@@ -57,6 +57,7 @@
           </span>
           <span class="row-meta" title={img.source}>
             {formatSize(img.size)} · {img.format} · {describeSource(img.source)} · added {formatTime(img.addedAt)}
+            {#if img.kind === "rootfs"}· {describeNetwork(img.networkAllow)} by default{/if}
           </span>
         </div>
         <div class="row-actions">

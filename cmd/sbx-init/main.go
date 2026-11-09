@@ -96,6 +96,10 @@ func setup() error {
 		return err
 	}
 
+	if err := writeResolvConf(); err != nil {
+		log.Printf("configure DNS: %v", err)
+	}
+
 	if err := unix.Sethostname([]byte("sbx")); err != nil {
 		return fmt.Errorf("set hostname: %w", err)
 	}

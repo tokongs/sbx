@@ -157,9 +157,11 @@ func (s *SandboxService) ListSandboxes(ctx context.Context) ([]api.Sandbox, erro
 	return s.client.ListSandboxes(ctx)
 }
 
-// LaunchSandbox boots a sandbox.
-func (s *SandboxService) LaunchSandbox(ctx context.Context, kernelID, rootfsID string) (api.Sandbox, error) {
-	return s.client.Launch(ctx, api.LaunchRequest{KernelID: kernelID, RootfsID: rootfsID})
+// LaunchSandbox boots a sandbox. network sets its network access; nil uses the rootfs image's default.
+func (s *SandboxService) LaunchSandbox(
+	ctx context.Context, kernelID, rootfsID string, network *api.Network,
+) (api.Sandbox, error) {
+	return s.client.Launch(ctx, api.LaunchRequest{KernelID: kernelID, RootfsID: rootfsID, Network: network})
 }
 
 // StopSandbox stops a sandbox.
@@ -170,6 +172,11 @@ func (s *SandboxService) StopSandbox(ctx context.Context, id string) error {
 // Console returns the end of a sandbox's console log.
 func (s *SandboxService) Console(ctx context.Context, id string) (string, error) {
 	return s.client.Console(ctx, id, 256<<10)
+}
+
+// NetworkLog returns the end of the log of names a sandbox's DNS resolver allowed and refused.
+func (s *SandboxService) NetworkLog(ctx context.Context, id string) (string, error) {
+	return s.client.NetworkLog(ctx, id, 256<<10)
 }
 
 func emitProgress(p api.DownloadProgress) {

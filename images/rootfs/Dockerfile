@@ -10,3 +10,6 @@ RUN apt-get update && apt-get install -y --no-install-recommends \
     && rm -rf /var/lib/apt/lists/*
 
 WORKDIR /root
+
+# Sandboxes from this image get no network unless their launch allows some, e.g. sbxctl launch -allow '*'.
+LABEL sbx.network.allow=""

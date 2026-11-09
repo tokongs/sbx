@@ -11,5 +11,7 @@ export type {
     CatalogEntry,
     DownloadProgress,
     Image,
+    Network,
+    NetworkInterface,
     Sandbox
 } from "./models.js";

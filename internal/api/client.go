@@ -137,7 +137,16 @@ func (c *Client) Stop(ctx context.Context, id string) error {
 
 // Console returns up to the last tail bytes of a sandbox's console log.
 func (c *Client) Console(ctx context.Context, id string, tail int) (string, error) {
-	u := c.base + "/v1/sandboxes/" + url.PathEscape(id) + "/console?tail=" + strconv.Itoa(tail)
+	return c.sandboxLog(ctx, id, "console", tail)
+}
+
+// NetworkLog returns up to the last tail bytes of the log of names a sandbox's DNS resolver allowed or refused.
+func (c *Client) NetworkLog(ctx context.Context, id string, tail int) (string, error) {
+	return c.sandboxLog(ctx, id, "network", tail)
+}
+
+func (c *Client) sandboxLog(ctx context.Context, id, name string, tail int) (string, error) {
+	u := c.base + "/v1/sandboxes/" + url.PathEscape(id) + "/" + name + "?tail=" + strconv.Itoa(tail)
 
 	req, err := http.NewRequestWithContext(ctx, http.MethodGet, u, nil)
 	if err != nil {

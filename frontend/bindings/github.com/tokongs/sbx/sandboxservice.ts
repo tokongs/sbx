@@ -22,10 +22,10 @@ export function Console(id: string): $CancellablePromise<string> {
 }
 
 /**
- * LaunchSandbox boots a sandbox.
+ * LaunchSandbox boots a sandbox. network sets its network access; nil uses the rootfs image's default.
  */
-export function LaunchSandbox(kernelID: string, rootfsID: string): $CancellablePromise<api$0.Sandbox> {
-    return $Call.ByID(1063325520, kernelID, rootfsID);
+export function LaunchSandbox(kernelID: string, rootfsID: string, network: api$0.Network | null): $CancellablePromise<api$0.Sandbox> {
+    return $Call.ByID(1063325520, kernelID, rootfsID, network);
 }
 
 /**
@@ -33,6 +33,13 @@ export function LaunchSandbox(kernelID: string, rootfsID: string): $CancellableP
  */
 export function ListSandboxes(): $CancellablePromise<api$0.Sandbox[] | null> {
     return $Call.ByID(269220113);
+}
+
+/**
+ * NetworkLog returns the end of the log of names a sandbox's DNS resolver allowed and refused.
+ */
+export function NetworkLog(id: string): $CancellablePromise<string> {
+    return $Call.ByID(3636891734, id);
 }
 
 /**

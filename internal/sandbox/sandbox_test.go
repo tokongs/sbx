@@ -34,7 +34,7 @@ func TestRecoverMarksDeadSandboxStopped(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	recovered := New(r).List()
+	recovered := New(r, nil, errors.New("networking is disabled in tests")).List()
 	if len(recovered) != 1 {
 		t.Fatalf("got %d sandboxes, want 1", len(recovered))
 	}
@@ -44,7 +44,7 @@ func TestRecoverMarksDeadSandboxStopped(t *testing.T) {
 	}
 
 	// The stopped state must be persisted, not just held in memory.
-	if got := New(r).List()[0].State; got != api.SandboxStopped {
+	if got := New(r, nil, errors.New("networking is disabled in tests")).List()[0].State; got != api.SandboxStopped {
 		t.Errorf("after second recover: state = %q, want stopped", got)
 	}
 }

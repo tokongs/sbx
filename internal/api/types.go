@@ -15,6 +15,10 @@ const SbxInit = "/sbin/sbx-init"
 // ImageConfigPath is where sbx-init reads the container image configuration in the guest.
 const ImageConfigPath = "/etc/sbx/image.json"
 
+// NetworkAllowLabel is the container image label whose comma-separated value is an environment's default network
+// allowlist.
+const NetworkAllowLabel = "sbx.network.allow"
+
 // ShellProtocol is the HTTP upgrade protocol of a sandbox shell connection. After the upgrade, the connection carries
 // the terminal's raw bytes in both directions until the shell exits.
 const ShellProtocol = "sbx-shell"
@@ -50,14 +54,41 @@ type Image struct {
 
 	// Init is the program the guest kernel starts as PID 1. Empty means the kernel's default, /sbin/init.
 	Init string `json:"init,omitempty"`
+
+	// NetworkAllow is the network allowlist sandboxes from this image get unless their launch sets one. See
+	// Network.Allow.
+	NetworkAllow []string `json:"networkAllow,omitempty"`
 }
 
 // ContainerConfig is the part of a container image's configuration that sandboxes built from it use. Its JSON
 // matches the Config object of "docker image inspect".
 type ContainerConfig struct {
-	Env        []string `json:"Env,omitempty"`
-	WorkingDir string   `json:"WorkingDir,omitempty"`
-	User       string   `json:"User,omitempty"`
+	Env        []string          `json:"Env,omitempty"`
+	WorkingDir string            `json:"WorkingDir,omitempty"`
+	User       string            `json:"User,omitempty"`
+	Labels     map[string]string `json:"Labels,omitempty"`
+}
+
+// Network is a sandbox's network access. A sandbox with an empty allowlist gets no network device at all. Otherwise
+// it gets a NATed IPv4 interface whose traffic sbxd's firewall drops unless the allowlist permits it, and a DNS
+// resolver that only answers for allowed names.
+type Network struct {
+	// Allow lists the destinations the sandbox may connect to. Each entry is a host name ("github.com"), a wildcard
+	// for its subdomains ("*.github.com"), an IPv4 address or CIDR range ("203.0.113.0/24"), each with an optional
+	// ":port", or "*" for every public address. Entries without a port allow ports 80 and 443. Ports apply to TCP
+	// and UDP. Host and link-local addresses are never reachable, and private ranges only through entries that name
+	// them.
+	Allow []string `json:"allow"`
+}
+
+// NetworkInterface is the host side of a sandbox's network device.
+type NetworkInterface struct {
+	// Tap is the host's tap device for the sandbox.
+	Tap string `json:"tap"`
+	// HostIP is the tap's address on the host, which is the guest's gateway and DNS server.
+	HostIP string `json:"hostIp"`
+	// GuestIP is the sandbox's address.
+	GuestIP string `json:"guestIp"`
 }
 
 // ReadOnly reports whether the image can only be attached as a read-only drive.
@@ -113,6 +144,10 @@ type Sandbox struct {
 	PID        int          `json:"pid"`
 	SocketPath string       `json:"socketPath"`
 	StartedAt  time.Time    `json:"startedAt"`
+	Network    Network      `json:"network"`
+
+	// Interface is the sandbox's network device, if it has one.
+	Interface *NetworkInterface `json:"interface,omitempty"`
 }
 
 // DownloadRequest asks the daemon to download an image from a URL.
@@ -126,6 +161,9 @@ type DownloadRequest struct {
 type LaunchRequest struct {
 	KernelID string `json:"kernelId"`
 	RootfsID string `json:"rootfsId"`
+
+	// Network overrides the rootfs image's default network access when set.
+	Network *Network `json:"network,omitempty"`
 }
 
 // Error is the body of every non-2xx response.

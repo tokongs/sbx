@@ -5,9 +5,11 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"errors"
 	"os"
 	"os/exec"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 
@@ -147,5 +149,35 @@ func TestAddContainer(t *testing.T) {
 
 	if out := debugfs("cat /etc/sbx/image.json"); !strings.Contains(out, `"User": "dev"`) {
 		t.Errorf("image.json = %q, want the image config", out)
+	}
+}
+
+func TestAddContainerRejectsBadNetworkLabel(t *testing.T) {
+	dir := t.TempDir()
+	initBin := filepath.Join(dir, "sbx-init")
+
+	if err := os.WriteFile(initBin, []byte("init"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+
+	r, err := New(Config{Dir: filepath.Join(dir, "registry"), InitBin: initBin})
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	cfg := api.ContainerConfig{Labels: map[string]string{api.NetworkAllowLabel: "github.com, bad host:99999"}}
+
+	_, err = r.AddContainer(context.Background(), "env", "test", cfg, strings.NewReader(""))
+	if !errors.Is(err, api.ErrInvalid) {
+		t.Errorf("AddContainer with a bad label = %v, want an invalid request error", err)
+	}
+}
+
+func TestSplitList(t *testing.T) {
+	got := splitList(" proxy.golang.org, *.github.com\n github.com,,")
+	want := []string{"proxy.golang.org", "*.github.com", "github.com"}
+
+	if !slices.Equal(got, want) {
+		t.Errorf("splitList() = %q, want %q", got, want)
 	}
 }

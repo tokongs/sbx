@@ -33,7 +33,8 @@ func startDaemon(t *testing.T) (*api.Client, *Broker) {
 		t.Fatal(err)
 	}
 
-	srv := &http.Server{Handler: NewServer(reg, sandbox.New(reg), events)}
+	mgr := sandbox.New(reg, nil, errors.New("networking is disabled in tests"))
+	srv := &http.Server{Handler: NewServer(reg, mgr, events)}
 	go srv.Serve(ln)
 	t.Cleanup(func() { srv.Close() })
 

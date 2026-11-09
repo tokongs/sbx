@@ -49,6 +49,12 @@ export interface Image {
      * Init is the program the guest kernel starts as PID 1. Empty means the kernel's default, /sbin/init.
      */
     "init"?: string;
+
+    /**
+     * NetworkAllow is the network allowlist sandboxes from this image get unless their launch sets one. See
+     * Network.Allow.
+     */
+    "networkAllow"?: string[] | null;
 }
 
 /**
@@ -72,6 +78,42 @@ export enum ImageKind {
 };
 
 /**
+ * Network is a sandbox's network access. A sandbox with an empty allowlist gets no network device at all. Otherwise
+ * it gets a NATed IPv4 interface whose traffic sbxd's firewall drops unless the allowlist permits it, and a DNS
+ * resolver that only answers for allowed names.
+ */
+export interface Network {
+    /**
+     * Allow lists the destinations the sandbox may connect to. Each entry is a host name ("github.com"), a wildcard
+     * for its subdomains ("*.github.com"), an IPv4 address or CIDR range ("203.0.113.0/24"), each with an optional
+     * ":port", or "*" for every public address. Entries without a port allow ports 80 and 443. Ports apply to TCP
+     * and UDP. Host and link-local addresses are never reachable, and private ranges only through entries that name
+     * them.
+     */
+    "allow": string[] | null;
+}
+
+/**
+ * NetworkInterface is the host side of a sandbox's network device.
+ */
+export interface NetworkInterface {
+    /**
+     * Tap is the host's tap device for the sandbox.
+     */
+    "tap": string;
+
+    /**
+     * HostIP is the tap's address on the host, which is the guest's gateway and DNS server.
+     */
+    "hostIp": string;
+
+    /**
+     * GuestIP is the sandbox's address.
+     */
+    "guestIp": string;
+}
+
+/**
  * Sandbox is a running or exited Firecracker VM.
  */
 export interface Sandbox {
@@ -83,6 +125,12 @@ export interface Sandbox {
     "pid": number;
     "socketPath": string;
     "startedAt": string;
+    "network": Network;
+
+    /**
+     * Interface is the sandbox's network device, if it has one.
+     */
+    "interface"?: NetworkInterface | null;
 }
 
 /**

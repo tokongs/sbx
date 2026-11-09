@@ -107,7 +107,7 @@ func (r *Registry) GetImage(id string) (api.Image, error) {
 // It deliberately takes a stream rather than a path: the daemon runs as root, and reading paths chosen by clients
 // would let anyone with socket access read any file on the host.
 func (r *Registry) Add(kind api.ImageKind, name, source string, src io.Reader) (api.Image, error) {
-	return r.add(kind, name, source, "", src)
+	return r.add(kind, name, source, imageMeta{}, src)
 }
 
 // DownloadImage fetches an image over HTTP(S) into the registry.
@@ -118,7 +118,7 @@ func (r *Registry) DownloadImage(ctx context.Context, kind api.ImageKind, name, 
 	}
 	defer body.Close()
 
-	return r.add(kind, name, url, "", body)
+	return r.add(kind, name, url, imageMeta{}, body)
 }
 
 // RemoveImage deletes an image and its contents from the registry.
@@ -145,8 +145,14 @@ func (r *Registry) RemoveImage(id string) error {
 	return nil
 }
 
-// add stores an image read from src. init is the guest's init program for root filesystems that need a specific one.
-func (r *Registry) add(kind api.ImageKind, name, source, init string, src io.Reader) (api.Image, error) {
+// imageMeta is what an image records about how sandboxes use it, beyond its contents.
+type imageMeta struct {
+	init         string
+	networkAllow []string
+}
+
+// add stores an image read from src.
+func (r *Registry) add(kind api.ImageKind, name, source string, meta imageMeta, src io.Reader) (api.Image, error) {
 	name = strings.TrimSpace(name)
 	if name == "" {
 		return api.Image{}, api.Invalidf("image name is required")
@@ -198,16 +204,17 @@ func (r *Registry) add(kind api.ImageKind, name, source, init string, src io.Rea
 	}
 
 	img := api.Image{
-		ID:      id,
-		Name:    name,
-		Kind:    kind,
-		Format:  format,
-		Path:    filepath.Join(imgDir, fileName(kind, format)),
-		Size:    size,
-		SHA256:  hex.EncodeToString(h.Sum(nil)),
-		Source:  source,
-		AddedAt: time.Now().UTC(),
-		Init:    init,
+		ID:           id,
+		Name:         name,
+		Kind:         kind,
+		Format:       format,
+		Path:         filepath.Join(imgDir, fileName(kind, format)),
+		Size:         size,
+		SHA256:       hex.EncodeToString(h.Sum(nil)),
+		Source:       source,
+		AddedAt:      time.Now().UTC(),
+		Init:         meta.init,
+		NetworkAllow: meta.networkAllow,
 	}
 
 	if err := os.Rename(tmp.Name(), img.Path); err != nil {

@@ -1,7 +1,7 @@
 [Unit]
 Description=sbx sandbox daemon
 Documentation=https://github.com/tokongs/sbx
-After=network-online.target
+After=network-online.target docker.service
 Wants=network-online.target
 
 [Service]
@@ -11,6 +11,7 @@ RuntimeDirectory=sbx
 StateDirectory=sbx
 # Only stop sbxd itself. Sandboxes keep running across daemon restarts and upgrades and are re-attached on start.
 KillMode=process
+# sbxd manages sandbox networking: tap devices, an nftables table and DNS resolvers on the taps' addresses.
 Restart=on-failure
 
 [Install]

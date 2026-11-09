@@ -5,6 +5,7 @@ go 1.26.0
 require (
 	github.com/firecracker-microvm/firecracker-go-sdk v1.0.0
 	github.com/google/uuid v1.6.0
+	github.com/miekg/dns v1.1.73
 	github.com/wailsapp/wails/v3 v3.0.0
 	golang.org/x/sys v0.49.0
 	golang.org/x/term v0.47.0

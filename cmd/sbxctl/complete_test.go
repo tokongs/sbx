@@ -21,6 +21,9 @@ func TestCompletionsWithoutDaemon(t *testing.T) {
 		{[]string{"import", "kernel", "name", ""}, []string{completeFiles}},
 		{[]string{"-socket", "/x", "images", ""}, []string{"kernel", "rootfs"}},
 		{[]string{"completion", ""}, []string{"zsh", "bash"}},
+		{[]string{"launch", "-"}, []string{"-allow", "-no-network"}},
+		{[]string{"launch", "-allow", ""}, nil},
+		{[]string{"logs", "-"}, []string{"-network"}},
 		{[]string{"build", "go", ""}, []string{completeDirs}},
 		{[]string{"build", "-f", ""}, []string{completeFiles}},
 		{[]string{"build", "-f", "Dockerfile", "go", ""}, []string{completeDirs}},
@@ -42,6 +45,26 @@ func TestCompletionsWithoutDaemon(t *testing.T) {
 
 		if tt.want == nil && got != nil {
 			t.Errorf("completions(%q) = %q, want none", tt.words, got)
+		}
+	}
+}
+
+func TestArgPosition(t *testing.T) {
+	tests := []struct {
+		args []string
+		want int
+	}{
+		{[]string{""}, 1},
+		{[]string{"k", ""}, 2},
+		{[]string{"-allow", "github.com", ""}, 1},
+		{[]string{"-allow", ""}, 0},
+		{[]string{"-no-network", "k", ""}, 2},
+		{[]string{"-no"}, -1},
+	}
+
+	for _, tt := range tests {
+		if got := argPosition(tt.args, "-allow"); got != tt.want {
+			t.Errorf("argPosition(%q) = %d, want %d", tt.args, got, tt.want)
 		}
 	}
 }

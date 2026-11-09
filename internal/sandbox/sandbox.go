@@ -22,6 +22,7 @@ import (
 	"github.com/firecracker-microvm/firecracker-go-sdk/client/models"
 	"github.com/google/uuid"
 	"github.com/tokongs/sbx/internal/api"
+	"github.com/tokongs/sbx/internal/network"
 	"github.com/tokongs/sbx/internal/registry"
 	"golang.org/x/sys/unix"
 )
@@ -34,8 +35,9 @@ const (
 	jailerBin     = "/usr/local/bin/jailer"
 	jailerBaseDir = "/srv/jailer"
 
-	jailerUID = 100001
-	jailerGID = 100001
+	// JailerUID and JailerGID are the user and group Firecracker runs as inside the jail.
+	JailerUID = 100001
+	JailerGID = 100001
 
 	// bootTimeout bounds how long a sandbox may take to start before it is killed.
 	bootTimeout = 15 * time.Second
@@ -59,14 +61,24 @@ type Manager struct {
 	sandboxes []*api.Sandbox
 	// stopping holds sandboxes Stop was called for, whose exit is expected rather than an error.
 	stopping map[string]bool
+
+	// network connects sandboxes to the network. It is nil when the host can't, for the reason in networkErr.
+	network    *network.Manager
+	networkErr error
 }
 
-// New creates a Manager and re-attaches to sandboxes left running by a previous daemon process.
-func New(reg *registry.Registry) *Manager {
-	s := &Manager{registry: reg}
+// New creates a Manager and re-attaches to sandboxes left running by a previous daemon process. net is nil if the
+// host can't network sandboxes, for the reason netErr; sandboxes without network access still work then.
+func New(reg *registry.Registry, net *network.Manager, netErr error) *Manager {
+	s := &Manager{registry: reg, network: net, networkErr: netErr}
 
 	if err := s.recover(); err != nil {
 		log.Printf("recover sandboxes: %v", err)
+	}
+
+	// Remove tap devices of sandboxes that stopped while sbxd wasn't running.
+	if net != nil {
+		net.Prune()
 	}
 
 	return s
@@ -89,7 +101,9 @@ func (s *Manager) List() []api.Sandbox {
 
 // Launch boots a sandbox from the given registry kernel and rootfs images and returns once it is running. The VM
 // runs in its own session with its console written to a file, so it keeps running if the daemon exits.
-func (s *Manager) Launch(kernelID, rootfsID string) (api.Sandbox, error) {
+//
+// netReq sets the sandbox's network access; nil uses the rootfs image's default.
+func (s *Manager) Launch(kernelID, rootfsID string, netReq *api.Network) (api.Sandbox, error) {
 	kernel, err := s.registry.GetImage(kernelID)
 	if err != nil {
 		return api.Sandbox{}, fmt.Errorf("kernel: %w", err)
@@ -108,6 +122,15 @@ func (s *Manager) Launch(kernelID, rootfsID string) (api.Sandbox, error) {
 		return api.Sandbox{}, api.Invalidf("image %q is a %s, not a rootfs", rootfs.Name, rootfs.Kind)
 	}
 
+	netAccess, policy, err := resolveNetwork(netReq, rootfs)
+	if err != nil {
+		return api.Sandbox{}, err
+	}
+
+	if !policy.Empty() && s.network == nil {
+		return api.Sandbox{}, api.Invalidf("sandbox networking is unavailable on this host: %v", s.networkErr)
+	}
+
 	// The jailer requires its chroot base directory to exist already.
 	if err := os.MkdirAll(jailerBaseDir, 0o755); err != nil {
 		return api.Sandbox{}, fmt.Errorf("create jailer directory: %w", err)
@@ -119,6 +142,26 @@ func (s *Manager) Launch(kernelID, rootfsID string) (api.Sandbox, error) {
 	if err != nil {
 		return api.Sandbox{}, fmt.Errorf("prepare rootfs: %w", err)
 	}
+
+	// Sandboxes allowed no network get no network device at all. Others need theirs before Firecracker starts.
+	var iface *api.NetworkInterface
+
+	if !policy.Empty() {
+		ni, err := s.attachNetwork(vmID, nil, policy)
+		if err != nil {
+			return api.Sandbox{}, err
+		}
+
+		iface = &ni
+	}
+
+	launched := false
+
+	defer func() {
+		if !launched && iface != nil {
+			s.network.Detach(vmID)
+		}
+	}()
 
 	consolePath := filepath.Join(s.sandboxDir(vmID), "console.log")
 
@@ -143,8 +186,8 @@ func (s *Manager) Launch(kernelID, rootfsID string) (api.Sandbox, error) {
 		Seccomp:    firecracker.SeccompConfig{Enabled: true},
 		JailerCfg: &firecracker.JailerConfig{
 			ID:             vmID,
-			UID:            new(jailerUID),
-			GID:            new(jailerGID),
+			UID:            new(JailerUID),
+			GID:            new(JailerGID),
 			NumaNode:       new(0),
 			ExecFile:       FirecrackerBin,
 			JailerBinary:   jailerBin,
@@ -169,7 +212,8 @@ func (s *Manager) Launch(kernelID, rootfsID string) (api.Sandbox, error) {
 		VsockDevices: []firecracker.VsockDevice{
 			{ID: "vsock", Path: vsockPath, CID: guestCID},
 		},
-		KernelArgs: kernelArgs(rootfs),
+		NetworkInterfaces: firecrackerInterfaces(iface),
+		KernelArgs:        kernelArgs(rootfs),
 	}, firecracker.WithProcessRunner(jailerCommand(vmID, apiSock, console)))
 	if err != nil {
 		return api.Sandbox{}, fmt.Errorf("new machine: %w", err)
@@ -201,12 +245,17 @@ func (s *Manager) Launch(kernelID, rootfsID string) (api.Sandbox, error) {
 		PID:        pid,
 		SocketPath: m.Cfg.SocketPath,
 		StartedAt:  time.Now().UTC(),
+		Network:    netAccess,
+		Interface:  iface,
 	}
 
 	if err := s.saveRecord(*sb); err != nil {
 		m.StopVMM()
 		return api.Sandbox{}, fmt.Errorf("save sandbox record: %w", err)
 	}
+
+	// From here markStopped detaches the network when the VM exits.
+	launched = true
 
 	s.mu.Lock()
 	s.sandboxes = append(s.sandboxes, sb)
@@ -259,6 +308,15 @@ func (s *Manager) Stop(id string) error {
 // Console returns up to the last limit bytes of a sandbox's console log: the guest's serial console and Firecracker's
 // own log.
 func (s *Manager) Console(id string, limit int64) ([]byte, error) {
+	return s.readLog(id, "console.log", limit)
+}
+
+// NetworkLog returns up to the last limit bytes of the log of names a sandbox's DNS resolver allowed or refused.
+func (s *Manager) NetworkLog(id string, limit int64) ([]byte, error) {
+	return s.readLog(id, networkLog, limit)
+}
+
+func (s *Manager) readLog(id, name string, limit int64) ([]byte, error) {
 	s.mu.Lock()
 	known := slices.ContainsFunc(s.sandboxes, func(sb *api.Sandbox) bool { return sb.ID == id })
 	s.mu.Unlock()
@@ -267,7 +325,7 @@ func (s *Manager) Console(id string, limit int64) ([]byte, error) {
 		return nil, fmt.Errorf("sandbox %q %w", id, api.ErrNotFound)
 	}
 
-	f, err := os.Open(filepath.Join(s.sandboxDir(id), "console.log"))
+	f, err := os.Open(filepath.Join(s.sandboxDir(id), name))
 	if errors.Is(err, os.ErrNotExist) {
 		return nil, nil
 	}
@@ -374,8 +432,8 @@ func jailerCommand(vmID, apiSock string, console *os.File) *exec.Cmd {
 	cmd := firecracker.NewJailerCommandBuilder().
 		WithBin(jailerBin).
 		WithID(vmID).
-		WithUID(jailerUID).
-		WithGID(jailerGID).
+		WithUID(JailerUID).
+		WithGID(JailerGID).
 		WithNumaNode(0).
 		WithExecFile(FirecrackerBin).
 		WithChrootBaseDir(jailerBaseDir).
@@ -435,6 +493,12 @@ func (s *Manager) recover() error {
 			continue
 		}
 
+		if sb.Interface != nil {
+			if err := s.reattachNetwork(sb); err != nil {
+				log.Printf("sandbox %s: %v", sb.ID, err)
+			}
+		}
+
 		go s.markStopped(sb, waitPidfd(pidfd))
 	}
 
@@ -442,6 +506,8 @@ func (s *Manager) recover() error {
 }
 
 func (s *Manager) markStopped(sb *api.Sandbox, exitErr error) {
+	s.detachNetwork(sb)
+
 	s.mu.Lock()
 	sb.State = api.SandboxStopped
 
@@ -533,8 +599,8 @@ func (s *Manager) prepareRootfs(vmID string, img api.Image) (string, error) {
 		return "", err
 	}
 
-	// The jailed firecracker process drops to jailerUID and must be able to write its disk.
-	if err := os.Chown(dst, jailerUID, jailerGID); err != nil {
+	// The jailed firecracker process drops to JailerUID and must be able to write its disk.
+	if err := os.Chown(dst, JailerUID, JailerGID); err != nil {
 		return "", err
 	}
 
