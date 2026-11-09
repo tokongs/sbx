@@ -39,6 +39,8 @@ tasks:
     cmds:
       - sudo install -Dm755 {{.BIN_DIR}}/sbxd /usr/local/bin/sbxd
       - sudo install -Dm755 {{.BIN_DIR}}/sbxctl /usr/local/bin/sbxctl
+      # Git runs sbxctl under this name for sbx:// remotes.
+      - sudo ln -sf sbxctl /usr/local/bin/git-remote-sbx
       - sudo install -Dm755 {{.BIN_DIR}}/sbx-init /usr/local/lib/sbx/sbx-init
       - "{{.BIN_DIR}}/sbxctl completion zsh | sudo install -Dm644 /dev/stdin /usr/local/share/zsh/site-functions/_sbxctl"
       - >-

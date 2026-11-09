@@ -40,14 +40,47 @@ func main() {
 	go reaper.run()
 
 	go func() {
-		if err := serveShells(cfg, reaper); err != nil {
-			log.Printf("shell server stopped: %v", err)
-		}
+		err := serveVsock(api.ShellPort, func(conn *os.File) { serveShell(conn, cfg, reaper) })
+		log.Printf("shell server stopped: %v", err)
 	}()
 
-	log.Printf("ready, serving shells on vsock port %d", api.ShellPort)
+	go func() {
+		err := serveVsock(api.ExecPort, func(conn *os.File) { serveExec(conn, cfg, reaper) })
+		log.Printf("exec server stopped: %v", err)
+	}()
 
-	waitForShutdown()
+	shutdown := make(chan struct{}, 1)
+
+	go func() {
+		err := serveVsock(api.ControlPort, func(conn *os.File) { serveControl(conn, shutdown) })
+		log.Printf("control server stopped: %v", err)
+	}()
+
+	log.Printf("ready, serving shells on vsock port %d and commands on port %d", api.ShellPort, api.ExecPort)
+
+	waitForShutdown(shutdown)
+}
+
+// serveControl answers one request from sbxd.
+func serveControl(conn *os.File, shutdown chan<- struct{}) {
+	defer closeConn(conn)
+
+	line, err := readLine(conn, 256)
+	if err != nil {
+		return
+	}
+
+	switch line {
+	case "shutdown":
+		fmt.Fprintln(conn, "ok")
+
+		select {
+		case shutdown <- struct{}{}:
+		default:
+		}
+	default:
+		fmt.Fprintf(conn, "unknown request %q\n", line)
+	}
 }
 
 // setup mounts the filesystems every program expects and prepares the system.
@@ -148,14 +181,18 @@ func loadConfig(path string) (api.ContainerConfig, error) {
 	return cfg, json.Unmarshal(data, &cfg)
 }
 
-// waitForShutdown blocks until init is asked to stop, then stops every process and reboots, which makes
-// Firecracker exit.
-func waitForShutdown() {
+// waitForShutdown blocks until init is asked to stop, by a signal or by sbxd, then stops every process and reboots,
+// which makes Firecracker exit.
+func waitForShutdown(requested <-chan struct{}) {
 	sigs := make(chan os.Signal, 1)
 	signal.Notify(sigs, unix.SIGINT, unix.SIGTERM)
 
-	sig := <-sigs
-	log.Printf("%v received, shutting down", sig)
+	select {
+	case sig := <-sigs:
+		log.Printf("%v received, shutting down", sig)
+	case <-requested:
+		log.Print("shutdown requested, shutting down")
+	}
 
 	unix.Kill(-1, unix.SIGTERM)
 	time.Sleep(2 * time.Second)

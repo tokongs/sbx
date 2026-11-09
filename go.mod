@@ -3,6 +3,7 @@ module github.com/tokongs/sbx
 go 1.26.0
 
 require (
+	github.com/BurntSushi/toml v1.6.0
 	github.com/firecracker-microvm/firecracker-go-sdk v1.0.0
 	github.com/google/uuid v1.6.0
 	github.com/miekg/dns v1.1.73

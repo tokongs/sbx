@@ -16,12 +16,17 @@ func TestCompletionsWithoutDaemon(t *testing.T) {
 		words []string
 		want  []string
 	}{
-		{[]string{""}, []string{"images", "launch", "shell", "completion"}},
+		{[]string{""}, []string{"images", "launch", "start", "destroy", "exec", "shell", "completion"}},
 		{[]string{"import", ""}, []string{"kernel", "rootfs"}},
 		{[]string{"import", "kernel", "name", ""}, []string{completeFiles}},
 		{[]string{"-socket", "/x", "images", ""}, []string{"kernel", "rootfs"}},
 		{[]string{"completion", ""}, []string{"zsh", "bash"}},
-		{[]string{"launch", "-"}, []string{"-allow", "-no-network"}},
+		{[]string{"launch", "-"}, []string{"-allow", "-no-network", "-name", "-repo"}},
+		{[]string{"launch", "-repo", ""}, []string{completeDirs}},
+		{[]string{"launch", "-name", ""}, nil},
+		{[]string{"exec", "-"}, []string{"-dir"}},
+		{[]string{"start", ""}, nil},
+		{[]string{"destroy", ""}, nil},
 		{[]string{"launch", "-allow", ""}, nil},
 		{[]string{"logs", "-"}, []string{"-network"}},
 		{[]string{"build", "go", ""}, []string{completeDirs}},

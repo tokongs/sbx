@@ -47,7 +47,11 @@ What sbxd changes on the host, and how to adjust it:
   When Docker is installed, sbxd adds two rules to the `DOCKER-USER` chain, which Docker leaves for rules like these:
   `iptables -I DOCKER-USER -i sbx+ -j ACCEPT` and the same with `-o`. sbx's own table still filters that traffic.
   sbxd adds them again before every launch, in case Docker was restarted.
-- **Other firewalls.** firewalld, ufw and similar may drop forwarded traffic, or DNS queries to the host, too. Allow
+- **firewalld.** Its zones reject traffic they don't expect, such as sandboxes' DNS queries to the host. While
+  firewalld runs, sbxd puts each sandbox's tap device in its `trusted` zone (a runtime change, undone when the tap
+  is removed). sbx's own table still filters that traffic first. `firewall-cmd --reload` drops the change for
+  running sandboxes; restart sbxd to restore it.
+- **Other firewalls.** ufw and similar may drop forwarded traffic, or DNS queries to the host, too. Allow
   forwarding from and to interfaces whose names start with `sbx`, and incoming UDP and TCP port 53 on them; see your
   firewall's documentation for how. sbx's own table still decides what sandboxes may reach.
 - **Address range and DNS.** If `10.234.0.0/16` is in use on your network, start sbxd with `-subnet` set to another
@@ -102,20 +106,84 @@ wails3 task example:go      # build examples/go into a rootfs named go-dev
 - `examples/go` is an environment for developing Go services, with gopls, delve, golangci-lint and Neovim
   configured for Go. See its Dockerfile for how to try it.
 
+## Developing in a sandbox
+
+A sandbox can hold a copy of a local Git repository for you, or a coding agent, to work on. The sandbox has no
+access to the host's files or credentials: work moves between it and the host only through Git, and only when you
+fetch it.
+
+Describe the sandbox in an `sbx.toml` at the root of the repository:
+
+```toml
+image = "go-dev"          # the rootfs image; required
+# kernel = "sbx-kernel"
+# name = "myproj"         # default: the directory's name
+cpus = 4
+memory = 8192             # MiB
+disk = 32                 # GiB
+# dir = "~/myproj"        # where the repository goes in the sandbox
+allow = ["proxy.golang.org", "sum.golang.org", "api.anthropic.com"]  # leave out for the image's list; [] for none
+```
+
+```
+sbxctl build go-dev examples/go
+cd ~/src/myproj
+sbxctl launch             # creates "myproj" with a copy of the repository
+sbxctl shell              # then: cd ~/myproj && nvim
+```
+
+sbxctl uses the nearest `sbx.toml` in the current directory or its parents, as Git finds `.git`. Flags override
+its settings (`sbxctl launch -memory 16384`), and `-config` reads another file. `shell`, `exec`, `start`, `stop`,
+`destroy` and `logs` act on the project's sandbox when given none. Without a file, everything can be given as
+flags instead: `sbxctl launch -name myproj -repo ~/src/myproj -cpus 4 -allow ... go-dev`.
+
+`launch` pushes the repository's current branch into `~/<name>` in the sandbox (set another place with `-dir`),
+checked out and with your Git identity configured, and adds a remote named `sbx-myproj` to the host repository.
+Uncommitted changes stay on the host. Inside the sandbox, anything can build, test and commit. To bring commits
+back:
+
+```
+git fetch sbx-myproj                      # only updates refs/remotes/sbx-myproj/*
+git log -p main..sbx-myproj/main          # review
+git merge sbx-myproj/main && git push     # with your usual credentials, on the host
+```
+
+Fetching runs `git-upload-pack` in the sandbox through `git-remote-sbx`, which `task install:daemon` installs. It
+never changes the host's branches or work tree. To hand the sandbox more of your work, `git push sbx-myproj
+<branch>`.
+
+`sbxctl exec -- go test ./...` runs a command without a terminal and exits with its status.
+
+**Lifecycle.** A sandbox keeps its disk until it is destroyed:
+
+| Command | Effect |
+| --- | --- |
+| `sbxctl stop` | Asks the guest to shut down cleanly (killed if it takes over 30 seconds) and keeps its disk |
+| `sbxctl start` | Boots it again from its disk, with the same name, resources and network access |
+| `sbxctl destroy` | Stops it if needed and removes its VM, tap device, firewall rules, jail, cgroup, disk and logs |
+
+A guest that reboots or powers off stops the same way. When the host shuts down, sbxd shuts every sandbox down
+cleanly first; start them again afterwards. When sbxd starts, it removes jails, cgroups and directories that
+sandboxes no longer need, such as those of a destroy that was cut short.
+
+Sandboxes get 2 vCPUs, 2 GiB of memory and a 16 GiB root filesystem unless `-cpus`, `-memory` (MiB) and `-disk`
+(GiB) say otherwise. Memory is allocated as the guest uses it and the disk image is sparse, so generous values are
+cheap. Images built before exec support need rebuilding for `-repo`, `exec` and terminal resizing.
+
 ## Environments from Dockerfiles
 
 Any Dockerfile can define a sandbox environment:
 
 ```
 sbxctl build [-f Dockerfile] <name> <dir> [-- docker build flags]
-sbxctl launch sbx-kernel <name>
+sbxctl launch <name>              # uses the sbx-kernel kernel; name another before <name> if you like
 sbxctl shell <sandbox>
 ```
 
 `sbxctl build` runs `docker build` with your Docker, then streams the container's filesystem to sbxd, which packs it
 into an ext4 image with 2 GiB of free space. sbxd adds `sbx-init`, a small static init program, as the guest's PID 1.
-It mounts the kernel filesystems, reaps processes and serves shells over vsock, so images need neither systemd nor
-anything else from sbx.
+It mounts the kernel filesystems, reaps processes and serves shells and commands over vsock, so images need neither
+systemd nor anything else from sbx.
 
 `sbxctl shell` opens a shell as the image's `USER`, in its `WORKDIR` and with its `ENV`, like `docker run -it`. The
 image's `CMD` and `ENTRYPOINT` are not run.
@@ -163,11 +231,12 @@ Some limits of this design, which are common to DNS-based allowlists:
 - Addresses stay allowed for the sandbox's lifetime once looked up. When sbxd restarts, running sandboxes keep their
   open connections, but have to look names up again before making new ones.
 
-Never reachable, whatever the allowlist: the host itself (except its DNS resolver), other sandboxes, loopback,
-link-local addresses such as the cloud metadata service `169.254.169.254`, and multicast. Private ranges
-(`10.0.0.0/8`, `172.16.0.0/12`, `192.168.0.0/16` and the `100.64.0.0/10` range VPNs such as Tailscale use) are only
-reachable through entries that name them: an address, a range, or a name that resolves into one. `*` doesn't
-include them.
+Never reachable, whatever the allowlist: the host itself (except its DNS resolver), other sandboxes (the whole
+sandbox range, even if an entry includes it), loopback, link-local addresses such as the cloud metadata service
+`169.254.169.254`, and multicast. Private ranges (`10.0.0.0/8`, `172.16.0.0/12`, `192.168.0.0/16` and the
+`100.64.0.0/10` range VPNs such as Tailscale use) are only reachable through address or range entries that include
+them. Names never open them, since whoever controls a name's DNS could point it at the host's networks: the resolver
+removes private addresses from answers unless such an entry covers them. `*` doesn't include them either.
 
 `sbxctl logs -network <sandbox>`, and the Network tab in the app's logs panel, show which names a sandbox looked up
 and what was allowed or refused.

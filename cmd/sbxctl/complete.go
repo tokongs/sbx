@@ -34,9 +34,12 @@ var commands = []command{
 	{"build", "build a Dockerfile into a rootfs"},
 	{"rm", "remove an image"},
 	{"ps", "list sandboxes"},
-	{"launch", "boot a sandbox"},
-	{"stop", "stop a sandbox"},
+	{"launch", "create and boot a sandbox"},
+	{"start", "boot a stopped sandbox again"},
+	{"stop", "shut a sandbox down, keeping its disk"},
+	{"destroy", "delete a sandbox and its disk"},
 	{"shell", "open a shell in a sandbox"},
+	{"exec", "run a command in a sandbox"},
 	{"logs", "print a sandbox's console log"},
 	{"completion", "print a shell completion script"},
 }
@@ -84,16 +87,38 @@ func completions(ctx context.Context, c *api.Client, words []string) []candidate
 	// Commands that take flags before their arguments.
 	switch cmd {
 	case "launch":
-		switch argPosition(words[1:], "-allow") {
+		valueFlags := []string{"-allow", "-name", "-cpus", "-memory", "-disk", "-repo", "-dir"}
+
+		switch argPosition(words[1:], valueFlags...) {
 		case -1:
 			return []candidate{
+				{"-name", "name the sandbox"},
+				{"-repo", "copy a local Git repository into the sandbox"},
+				{"-dir", "where the repository goes in the sandbox"},
+				{"-cpus", "number of vCPUs"},
+				{"-memory", "memory in MiB"},
+				{"-disk", "root filesystem size in GiB"},
 				{"-allow", "hosts the sandbox may reach, e.g. github.com,*.golang.org"},
 				{"-no-network", "allow no network access"},
 			}
+		case 0:
+			if words[len(words)-2] == "-repo" {
+				return []candidate{{completeDirs, ""}}
+			}
 		case 1:
-			return imageCandidates(ctx, c, api.ImageKindKernel)
+			// The kernel is optional, so the first argument is usually the rootfs.
+			return append(imageCandidates(ctx, c, api.ImageKindRootfs), imageCandidates(ctx, c, api.ImageKindKernel)...)
 		case 2:
 			return imageCandidates(ctx, c, api.ImageKindRootfs)
+		}
+
+		return nil
+	case "exec":
+		switch argPosition(words[1:], "-dir") {
+		case -1:
+			return []candidate{{"-dir", "working directory"}}
+		case 1:
+			return sandboxCandidates(ctx, c, onlyRunning)
 		}
 
 		return nil
@@ -102,7 +127,7 @@ func completions(ctx context.Context, c *api.Client, words []string) []candidate
 		case -1:
 			return []candidate{{"-network", "show allowed and refused connections"}}
 		case 1:
-			return sandboxCandidates(ctx, c, true)
+			return sandboxCandidates(ctx, c, allSandboxes)
 		}
 
 		return nil
@@ -120,8 +145,12 @@ func completions(ctx context.Context, c *api.Client, words []string) []candidate
 		return catalogCandidates(ctx, c)
 	case cmd == "rm" && pos == 1:
 		return imageCandidates(ctx, c, "")
-	case (cmd == "stop" || cmd == "shell") && pos == 1:
-		return sandboxCandidates(ctx, c, false)
+	case cmd == "shell" && pos == 1, cmd == "stop":
+		return sandboxCandidates(ctx, c, onlyRunning)
+	case cmd == "start":
+		return sandboxCandidates(ctx, c, onlyStopped)
+	case cmd == "destroy":
+		return sandboxCandidates(ctx, c, allSandboxes)
 	case cmd == "completion" && pos == 1:
 		return []candidate{{"zsh", ""}, {"bash", ""}}
 	}
@@ -194,8 +223,15 @@ func imageCandidates(ctx context.Context, c *api.Client, kind api.ImageKind) []c
 	return out
 }
 
-// sandboxCandidates lists running sandboxes, and stopped ones too if all is set.
-func sandboxCandidates(ctx context.Context, c *api.Client, all bool) []candidate {
+// Which sandboxes sandboxCandidates offers.
+const (
+	allSandboxes = iota
+	onlyRunning
+	onlyStopped
+)
+
+// sandboxCandidates lists sandboxes in the given states, by name if they have one.
+func sandboxCandidates(ctx context.Context, c *api.Client, which int) []candidate {
 	sandboxes, err := c.ListSandboxes(ctx)
 	if err != nil {
 		return nil
@@ -204,16 +240,21 @@ func sandboxCandidates(ctx context.Context, c *api.Client, all bool) []candidate
 	var out []candidate
 
 	for _, sb := range sandboxes {
-		if sb.State != api.SandboxRunning {
-			if all {
-				out = append(out, candidate{sb.ID, "stopped"})
-			}
-
+		running := sb.State == api.SandboxRunning
+		if which == onlyRunning && !running || which == onlyStopped && running {
 			continue
 		}
 
-		age := time.Since(sb.StartedAt).Round(time.Second)
-		out = append(out, candidate{sb.ID, fmt.Sprintf("running for %s", age)})
+		desc := "stopped"
+		if running {
+			desc = fmt.Sprintf("running for %s", time.Since(sb.StartedAt).Round(time.Second))
+		}
+
+		if sb.Name != "" {
+			desc = sb.ID + ", " + desc
+		}
+
+		out = append(out, candidate{sandboxRef(sb), desc})
 	}
 
 	return out

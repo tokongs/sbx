@@ -15,11 +15,11 @@ import (
 // their exits get lost.
 type reaper struct {
 	mu      sync.Mutex
-	waiters map[int]chan struct{}
+	waiters map[int]chan unix.WaitStatus
 }
 
 func newReaper() *reaper {
-	return &reaper{waiters: map[int]chan struct{}{}}
+	return &reaper{waiters: map[int]chan unix.WaitStatus{}}
 }
 
 func (r *reaper) run() {
@@ -40,6 +40,7 @@ func (r *reaper) run() {
 
 		r.mu.Lock()
 		if done, ok := r.waiters[pid]; ok {
+			done <- ws
 			close(done)
 			delete(r.waiters, pid)
 		}
@@ -47,8 +48,8 @@ func (r *reaper) run() {
 	}
 }
 
-// start starts cmd and returns a channel that is closed when it exits.
-func (r *reaper) start(cmd *exec.Cmd) (<-chan struct{}, error) {
+// start starts cmd and returns a channel that receives its wait status when it exits, and is then closed.
+func (r *reaper) start(cmd *exec.Cmd) (<-chan unix.WaitStatus, error) {
 	// Holding the lock across Start means the reaper can't look up the new process before it is registered, even if
 	// it exits immediately.
 	r.mu.Lock()
@@ -58,7 +59,7 @@ func (r *reaper) start(cmd *exec.Cmd) (<-chan struct{}, error) {
 		return nil, err
 	}
 
-	done := make(chan struct{})
+	done := make(chan unix.WaitStatus, 1)
 	r.waiters[cmd.Process.Pid] = done
 
 	return done, nil

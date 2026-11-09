@@ -12,6 +12,7 @@ import (
 	"net/http"
 	"net/netip"
 	"os"
+	"os/exec"
 	"os/signal"
 	"os/user"
 	"path/filepath"
@@ -105,14 +106,24 @@ func run(socket, group, dataDir, initBin string, netCfg network.Config) error {
 	ctx, stop := signal.NotifyContext(context.Background(), syscall.SIGINT, syscall.SIGTERM)
 	defer stop()
 
+	done := make(chan struct{})
+
 	go func() {
+		defer close(done)
+
 		<-ctx.Done()
 
-		// Sandboxes are not stopped: they run detached and are picked up again on the next start.
 		shutdownCtx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 		defer cancel()
 
 		srv.Shutdown(shutdownCtx)
+
+		// Sandboxes run detached and are picked up again when sbxd restarts. When the whole system is going down,
+		// though, they would be killed without a chance to write their data, so shut them down cleanly first.
+		if systemShuttingDown() {
+			log.Print("system is shutting down; stopping sandboxes")
+			mgr.StopAll()
+		}
 	}()
 
 	log.Printf("sbxd listening on %s (data in %s)", socket, dataDir)
@@ -121,7 +132,17 @@ func run(socket, group, dataDir, initBin string, netCfg network.Config) error {
 		return err
 	}
 
+	<-done
+
 	return nil
+}
+
+// systemShuttingDown reports whether systemd is stopping the system, as opposed to only restarting sbxd.
+func systemShuttingDown() bool {
+	// is-system-running exits non-zero in most states, including this one, so only its output counts.
+	out, _ := exec.Command("systemctl", "is-system-running").Output()
+
+	return strings.TrimSpace(string(out)) == "stopping"
 }
 
 // listen creates the API socket, readable and writable only by root and the given group.

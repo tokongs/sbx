@@ -19,8 +19,8 @@ const tapPrefix = "sbx"
 //   - Traffic from sandboxes is dropped unless the sandbox's own chain, reached through the vms verdict map, accepts
 //     it. Replies to accepted connections pass.
 //   - Nothing may open a connection into a sandbox, and sandboxes have no IPv6.
-//   - Addresses on the host or its links (loopback, link-local such as cloud metadata services, multicast) are never
-//     reachable. Private ranges are only reachable through rules that name them.
+//   - Addresses on the host or its links (loopback, link-local such as cloud metadata services, multicast) and other
+//     sandboxes are never reachable. Private ranges are only reachable through rules that name them.
 //   - Sandboxes may only reach the host for DNS, and only their own resolver.
 //   - Allowed traffic leaving the host is masqueraded.
 //
@@ -55,6 +55,7 @@ table %[1]s {
 		iifname "%[2]s*" ct state established,related accept
 		iifname "%[2]s*" meta nfproto ipv6 counter drop
 		iifname "%[2]s*" ip daddr @never4 counter drop
+		iifname "%[2]s*" ip daddr %[3]s counter drop
 		iifname "%[2]s*" iifname vmap @vms
 		iifname "%[2]s*" counter drop
 	}

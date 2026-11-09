@@ -34,6 +34,10 @@ COPY --chown=dev:dev hello /home/dev/src/hello
 USER dev
 WORKDIR /home/dev/src/hello
 
+# The base image's GOPATH, /go, belongs to root, so dev couldn't download modules or install tools into it.
+ENV GOPATH=/home/dev/go
+ENV PATH=/home/dev/go/bin:$PATH
+
 # Warm the build cache so the first build and gopls start quickly.
 RUN go build ./... && go vet ./...
 

@@ -8,6 +8,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"strings"
 	"testing"
 	"time"
 
@@ -15,6 +16,23 @@ import (
 	"github.com/tokongs/sbx/internal/registry"
 	"golang.org/x/sys/unix"
 )
+
+// TestMain keeps tests away from the host's jails and cgroups, which New prunes and which may belong to sandboxes
+// the installed sbxd is running.
+func TestMain(m *testing.M) {
+	dir, err := os.MkdirTemp("", "sbx-sandbox-test")
+	if err != nil {
+		panic(err)
+	}
+
+	jailerBaseDir = filepath.Join(dir, "jailer")
+	cgroupBase = filepath.Join(dir, "cgroup")
+
+	code := m.Run()
+
+	os.RemoveAll(dir)
+	os.Exit(code)
+}
 
 func TestRecoverMarksDeadSandboxStopped(t *testing.T) {
 	r, err := registry.New(registry.Config{Dir: t.TempDir()})
@@ -196,5 +214,121 @@ func TestMarkStoppedIgnoresRequestedStop(t *testing.T) {
 
 	if s.stopping[stopped.ID] {
 		t.Error("stop request still recorded after the sandbox stopped")
+	}
+}
+
+func TestResolveResources(t *testing.T) {
+	got, err := resolveResources(api.Resources{})
+	if err != nil || got != (api.Resources{CPUs: defaultCPUs, MemoryMiB: defaultMemoryMiB, DiskGiB: defaultDiskGiB}) {
+		t.Errorf("defaults = %+v, %v", got, err)
+	}
+
+	if got, err := resolveResources(api.Resources{CPUs: 8, MemoryMiB: 8192, DiskGiB: 64}); err != nil ||
+		got.CPUs != 8 || got.MemoryMiB != 8192 || got.DiskGiB != 64 {
+		t.Errorf("explicit = %+v, %v", got, err)
+	}
+
+	for _, bad := range []api.Resources{{CPUs: -1}, {CPUs: 33}, {MemoryMiB: 64}, {DiskGiB: -2}} {
+		if _, err := resolveResources(bad); err == nil {
+			t.Errorf("resolveResources(%+v) succeeded, want an error", bad)
+		}
+	}
+}
+
+func TestNamesCantLookLikeIDs(t *testing.T) {
+	for _, name := range []string{"dev", "my-repo", "a.b_c"} {
+		if !validName(name) {
+			t.Errorf("%q is rejected", name)
+		}
+	}
+
+	for _, name := range []string{"", "Dev", "-x", "a/b", "a b", strings.Repeat("a", 64), "vm-0123456789ab"} {
+		if validName(name) {
+			t.Errorf("%q is accepted", name)
+		}
+	}
+}
+
+func TestMachineConfigDoesNotForwardSignals(t *testing.T) {
+	cfg := machineConfig(&api.Sandbox{ID: "vm-0123456789ab"}, nil)
+
+	// nil makes the SDK forward SIGTERM to the VM, which kills sandboxes whenever sbxd restarts.
+	if cfg.ForwardSignals == nil || len(cfg.ForwardSignals) != 0 {
+		t.Errorf("ForwardSignals = %v, want an empty, non-nil list", cfg.ForwardSignals)
+	}
+}
+
+func TestRecoverDoesNotBlockOnLiveSandbox(t *testing.T) {
+	r, err := registry.New(registry.Config{Dir: t.TempDir()})
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	sh, err := exec.LookPath("sh")
+	if err != nil {
+		t.Skip("no sh")
+	}
+
+	// A process that passes isSandboxProcess: argv[0] names firecracker and the arguments hold the VM ID. The
+	// trailing ":" keeps the shell from exec'ing sleep, which would replace that command line.
+	const id = "vm-0123456789ab"
+
+	vm := &exec.Cmd{Path: sh, Args: []string{"firecracker", "-c", "sleep 30; :", id}}
+	if err := vm.Start(); err != nil {
+		t.Fatal(err)
+	}
+
+	exited := make(chan struct{})
+	go func() { vm.Wait(); close(exited) }()
+
+	t.Cleanup(func() { vm.Process.Kill(); <-exited })
+
+	// Until the child has exec'd, its command line is still the test binary's.
+	for start := time.Now(); !isSandboxProcess(vm.Process.Pid, id); time.Sleep(time.Millisecond) {
+		if time.Since(start) > 5*time.Second {
+			t.Fatal("fake firecracker process never showed its command line")
+		}
+	}
+
+	seed := &Manager{registry: r}
+	sb := api.Sandbox{ID: id, State: api.SandboxRunning, PID: vm.Process.Pid, StartedAt: time.Now()}
+
+	if err := os.MkdirAll(seed.sandboxDir(id), 0o755); err != nil {
+		t.Fatal(err)
+	}
+
+	if err := seed.saveRecord(sb); err != nil {
+		t.Fatal(err)
+	}
+
+	created := make(chan *Manager, 1)
+	go func() { created <- New(r, nil, errors.New("networking is disabled in tests")) }()
+
+	var s *Manager
+
+	select {
+	case s = <-created:
+	case <-time.After(5 * time.Second):
+		t.Fatal("New blocked while a recovered sandbox was still running")
+	}
+
+	if got, _ := s.Get(id); got.State != api.SandboxRunning {
+		t.Fatalf("recovered sandbox state = %q, want running", got.State)
+	}
+
+	vm.Process.Kill()
+	<-exited
+
+	deadline := time.Now().Add(5 * time.Second)
+	for {
+		if got, _ := s.Get(id); got.State == api.SandboxStopped {
+			break
+		}
+
+		if time.Now().After(deadline) {
+			t.Fatal("sandbox wasn't marked stopped after its process exited")
+		}
+
+		time.Sleep(20 * time.Millisecond)
 	}
 }

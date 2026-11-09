@@ -225,16 +225,21 @@ func (m *Manager) setUp(a *attachment, policy Policy, logFile io.Writer) error {
 		return err
 	}
 
+	if err := trustInFirewalld(tap); err != nil {
+		return err
+	}
+
 	if err := nft(vmRules(tap, a.hostIP, policy)); err != nil {
 		return fmt.Errorf("add firewall rules: %w", err)
 	}
 
 	a.dns = &resolver{
-		policy:   policy,
-		guestIP:  netip.MustParseAddr(a.iface.GuestIP),
-		upstream: m.cfg.Upstream,
-		allow:    func(addrs []netip.Addr, ports []uint16) error { return allowAddrs(tap, addrs, ports) },
-		log:      logFile,
+		policy:    policy,
+		guestIP:   netip.MustParseAddr(a.iface.GuestIP),
+		sandboxes: m.cfg.Subnet,
+		upstream:  m.cfg.Upstream,
+		allow:     func(addrs []netip.Addr, ports []uint16) error { return allowAddrs(tap, addrs, ports) },
+		log:       logFile,
 	}
 
 	return a.dns.serve(a.hostIP)
@@ -260,6 +265,8 @@ func (m *Manager) tearDown(a *attachment) {
 	if err := removeVMRules(a.iface.Tap, a.hostIP); err != nil {
 		log.Printf("network: remove firewall rules for %s: %v", a.iface.Tap, err)
 	}
+
+	untrustInFirewalld(a.iface.Tap)
 
 	if err := deleteLink(a.iface.Tap); err != nil {
 		log.Printf("network: %v", err)

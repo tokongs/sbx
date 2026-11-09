@@ -134,20 +134,48 @@ const (
 	SandboxStopped SandboxState = "stopped"
 )
 
-// Sandbox is a running or exited Firecracker VM.
+// Sandbox is a Firecracker VM and its disk. A stopped sandbox keeps its disk and can be started again until it is
+// destroyed.
 type Sandbox struct {
-	ID         string       `json:"id"`
+	ID string `json:"id"`
+	// Name is an optional unique name that commands accept in place of the ID.
+	Name       string       `json:"name,omitempty"`
 	KernelID   string       `json:"kernelId"`
 	RootfsID   string       `json:"rootfsId"`
 	State      SandboxState `json:"state"`
 	Error      string       `json:"error,omitempty"`
 	PID        int          `json:"pid"`
 	SocketPath string       `json:"socketPath"`
+	CreatedAt  time.Time    `json:"createdAt"`
 	StartedAt  time.Time    `json:"startedAt"`
 	Network    Network      `json:"network"`
 
 	// Interface is the sandbox's network device, if it has one.
 	Interface *NetworkInterface `json:"interface,omitempty"`
+
+	Resources Resources `json:"resources"`
+
+	// Boot is what sbxd needs to boot the sandbox again, independent of the registry images it was created from.
+	Boot BootConfig `json:"boot"`
+}
+
+// BootConfig is a sandbox's own copy of what it boots from.
+type BootConfig struct {
+	// Kernel and Disk are paths on the host.
+	Kernel   string `json:"kernel"`
+	Disk     string `json:"disk"`
+	ReadOnly bool   `json:"readOnly,omitempty"`
+	// Init is the program the guest kernel starts as PID 1; empty means the kernel's default.
+	Init string `json:"init,omitempty"`
+}
+
+// Resources are the CPUs, memory and disk space a sandbox gets. Zero values pick the defaults.
+type Resources struct {
+	CPUs      int `json:"cpus,omitempty"`
+	MemoryMiB int `json:"memoryMiB,omitempty"`
+	// DiskGiB is the size of the sandbox's root filesystem. Images smaller than this grow to it when the sandbox is
+	// created; larger ones keep their size. Read-only images can't grow.
+	DiskGiB int `json:"diskGiB,omitempty"`
 }
 
 // DownloadRequest asks the daemon to download an image from a URL.
@@ -157,10 +185,15 @@ type DownloadRequest struct {
 	URL  string    `json:"url"`
 }
 
-// LaunchRequest asks the daemon to boot a sandbox from registry images.
+// LaunchRequest asks the daemon to create a sandbox from registry images and boot it.
 type LaunchRequest struct {
 	KernelID string `json:"kernelId"`
 	RootfsID string `json:"rootfsId"`
+
+	// Name optionally names the sandbox. It must be unique among sandboxes.
+	Name string `json:"name,omitempty"`
+
+	Resources Resources `json:"resources,omitzero"`
 
 	// Network overrides the rootfs image's default network access when set.
 	Network *Network `json:"network,omitempty"`

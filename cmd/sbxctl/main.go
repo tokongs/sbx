@@ -6,18 +6,15 @@ import (
 	"errors"
 	"flag"
 	"fmt"
-	"io"
 	"os"
 	"os/signal"
 	"path/filepath"
 	"slices"
 	"strings"
 	"text/tabwriter"
-	"time"
 
 	"github.com/tokongs/sbx/internal/api"
 	"golang.org/x/sys/unix"
-	"golang.org/x/term"
 )
 
 const usage = `usage: sbxctl [-socket path] <command> [args]
@@ -33,23 +30,46 @@ Images:
                                        build a Dockerfile into a rootfs
   rm <image>                           remove an image (ID or name)
 
-Sandboxes:
+Sandboxes (referred to by ID or name; commands default to the sandbox of the nearest sbx.toml):
   ps                                   list sandboxes
-  launch [-allow list | -no-network] <kernel> <rootfs>
-                                       boot a sandbox (image IDs or names). -allow sets the
-                                       hosts it may reach, e.g. "github.com,*.golang.org,
+  launch [flags] [[<kernel>] <rootfs>] create a sandbox and boot it, with settings from the
+                                       nearest sbx.toml overridden by flags; see launch -h. Flags:
+         -config file                  read settings from file instead
+         -name n                       name it
+         -repo path [-dir dir]         copy a local Git repository's current branch into it
+         -cpus n -memory MiB -disk GiB resources (default 2, 2048, 16)
+         -allow list | -no-network     hosts it may reach, e.g. "github.com,*.golang.org,
                                        github.com:22,203.0.113.0/24" or "*"; the default is
                                        the rootfs image's own list. See "Networking" in the README
-  stop <sandbox>                       stop a sandbox
+  start <sandbox>...                   boot stopped sandboxes again from their disks
+  stop <sandbox>...                    shut sandboxes down cleanly, keeping their disks
+  destroy <sandbox>...                 stop sandboxes and delete them with their disks
   shell <sandbox>                      open a shell in a sandbox (exit the shell to leave)
+  exec [-dir d] <sandbox> -- <cmd>...  run a command in a sandbox and exit with its status
   logs [-network] <sandbox>            print a sandbox's console log, or with -network
                                        the names its DNS resolver allowed and refused
+
+Git:
+  Sandboxes created with -repo get a remote named sbx-<sandbox> in the host repository, with
+  a URL like sbx://<sandbox>/<path>. "git fetch" from it needs sbxctl installed as
+  git-remote-sbx as well (task install:daemon does that).
 
 Other:
   completion <zsh|bash>                print a shell completion script
 `
 
 func main() {
+	// Git runs this program as git-remote-sbx for sbx:// remotes, with its own arguments.
+	if filepath.Base(os.Args[0]) == remoteHelperName {
+		c := api.NewClient(envOr("SBX_SOCKET", api.DefaultSocket))
+		if err := remoteHelper(context.Background(), c, os.Args[1:]); err != nil {
+			fmt.Fprintln(os.Stderr, "git-remote-sbx:", err)
+			os.Exit(128)
+		}
+
+		return
+	}
+
 	socket := flag.String("socket", envOr("SBX_SOCKET", api.DefaultSocket), "sbxd socket")
 	flag.Usage = func() { fmt.Fprint(os.Stderr, usage) }
 	flag.Parse()
@@ -59,8 +79,8 @@ func main() {
 		os.Exit(2)
 	}
 
-	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt)
-	defer stop()
+	ctx, cancel := signal.NotifyContext(context.Background(), os.Interrupt)
+	defer cancel()
 
 	c := api.NewClient(*socket)
 	if err := run(ctx, c, flag.Arg(0), flag.Args()[1:]); err != nil {
@@ -124,12 +144,14 @@ func run(ctx context.Context, c *api.Client, cmd string, args []string) error {
 		return listSandboxes(ctx, c)
 	case "launch":
 		return launch(ctx, c, args)
+	case "start":
+		return start(ctx, c, args)
 	case "stop":
-		if len(args) != 1 {
-			return errors.New("usage: stop <sandbox>")
-		}
-
-		return c.Stop(ctx, args[0])
+		return stop(ctx, c, args)
+	case "destroy":
+		return destroy(ctx, c, args)
+	case "exec":
+		return execCmd(ctx, c, args)
 	case "completion":
 		if len(args) != 1 {
 			return errors.New("usage: completion <zsh|bash>")
@@ -150,8 +172,13 @@ func run(ctx context.Context, c *api.Client, cmd string, args []string) error {
 	case "logs":
 		return logs(ctx, c, args)
 	case "shell":
+		args, err := sandboxArgs(args)
+		if err != nil {
+			return err
+		}
+
 		if len(args) != 1 {
-			return errors.New("usage: shell <sandbox>")
+			return errors.New("usage: shell [<sandbox>]")
 		}
 
 		return shell(ctx, c, args[0])
@@ -236,82 +263,6 @@ func importFile(ctx context.Context, c *api.Client, kind api.ImageKind, name, pa
 	return nil
 }
 
-func listSandboxes(ctx context.Context, c *api.Client) error {
-	sandboxes, err := c.ListSandboxes(ctx)
-	if err != nil {
-		return err
-	}
-
-	tw := tabwriter.NewWriter(os.Stdout, 0, 0, 2, ' ', 0)
-	fmt.Fprintln(tw, "ID\tSTATE\tSTARTED\tADDRESS\tNETWORK\tERROR")
-
-	for _, sb := range sandboxes {
-		addr := "-"
-		if sb.Interface != nil {
-			addr = sb.Interface.GuestIP
-		}
-
-		fmt.Fprintf(tw, "%s\t%s\t%s\t%s\t%s\t%s\n", sb.ID, sb.State, sb.StartedAt.Local().Format(time.DateTime),
-			addr, describeNetwork(sb.Network), sb.Error)
-	}
-
-	return tw.Flush()
-}
-
-const launchUsage = "usage: launch [-allow list | -no-network] <kernel> <rootfs>"
-
-func launch(ctx context.Context, c *api.Client, args []string) error {
-	flags := flag.NewFlagSet("launch", flag.ContinueOnError)
-	allow := flags.String("allow", "", "comma-separated hosts the sandbox may reach, replacing the image's list")
-	noNetwork := flags.Bool("no-network", false, "allow no network access")
-	flags.Usage = func() { fmt.Fprintln(os.Stderr, launchUsage) }
-
-	if err := flags.Parse(args); err != nil {
-		return err
-	}
-
-	if flags.NArg() != 2 {
-		return errors.New(launchUsage)
-	}
-
-	var network *api.Network
-
-	switch {
-	case *noNetwork && *allow != "":
-		return errors.New("-allow and -no-network can't be combined")
-	case *noNetwork:
-		network = &api.Network{Allow: []string{}}
-	case *allow != "":
-		network = &api.Network{Allow: strings.Split(*allow, ",")}
-	}
-
-	kernelRef, rootfsRef := flags.Arg(0), flags.Arg(1)
-
-	kernel, err := resolveImage(ctx, c, api.ImageKindKernel, kernelRef)
-	if err != nil {
-		return err
-	}
-
-	rootfs, err := resolveImage(ctx, c, api.ImageKindRootfs, rootfsRef)
-	if err != nil {
-		return err
-	}
-
-	sb, err := c.Launch(ctx, api.LaunchRequest{KernelID: kernel.ID, RootfsID: rootfs.ID, Network: network})
-	if err != nil {
-		return err
-	}
-
-	if sb.Interface != nil {
-		fmt.Fprintf(os.Stderr, "network: %s (address %s)\n", describeNetwork(sb.Network), sb.Interface.GuestIP)
-	} else {
-		fmt.Fprintln(os.Stderr, "network: none")
-	}
-	fmt.Println(sb.ID)
-
-	return nil
-}
-
 func logs(ctx context.Context, c *api.Client, args []string) error {
 	flags := flag.NewFlagSet("logs", flag.ContinueOnError)
 	network := flags.Bool("network", false, "show the names the sandbox's DNS resolver allowed and refused")
@@ -320,8 +271,13 @@ func logs(ctx context.Context, c *api.Client, args []string) error {
 		return err
 	}
 
-	if flags.NArg() != 1 {
-		return errors.New("usage: logs [-network] <sandbox>")
+	refs, err := sandboxArgs(flags.Args())
+	if err != nil {
+		return err
+	}
+
+	if len(refs) != 1 {
+		return errors.New("usage: logs [-network] [<sandbox>]")
 	}
 
 	read := c.Console
@@ -329,7 +285,7 @@ func logs(ctx context.Context, c *api.Client, args []string) error {
 		read = c.NetworkLog
 	}
 
-	out, err := read(ctx, flags.Arg(0), 1<<20)
+	out, err := read(ctx, refs[0], 1<<20)
 	if err != nil {
 		return err
 	}
@@ -432,38 +388,6 @@ func formatSize(n int64) string {
 	}
 
 	return fmt.Sprintf("%.1f %s", f, units[i])
-}
-
-// shell connects the terminal to a shell in the sandbox until the shell exits.
-func shell(ctx context.Context, c *api.Client, id string) error {
-	in := int(os.Stdin.Fd())
-	if !term.IsTerminal(in) {
-		return errors.New("shell needs a terminal on stdin")
-	}
-
-	cols, rows, err := term.GetSize(int(os.Stdout.Fd()))
-	if err != nil {
-		cols, rows = 80, 24
-	}
-
-	conn, err := c.Shell(ctx, id, uint16(rows), uint16(cols), envOr("TERM", "xterm-256color"))
-	if err != nil {
-		return err
-	}
-	defer conn.Close()
-
-	// Raw mode passes every key, including Ctrl-C, through to the guest.
-	state, err := term.MakeRaw(in)
-	if err != nil {
-		return err
-	}
-	defer term.Restore(in, state)
-
-	go io.Copy(conn, os.Stdin)
-
-	_, err = io.Copy(os.Stdout, conn)
-
-	return err
 }
 
 func envOr(key, fallback string) string {

@@ -11,6 +11,8 @@ RuntimeDirectory=sbx
 StateDirectory=sbx
 # Only stop sbxd itself. Sandboxes keep running across daemon restarts and upgrades and are re-attached on start.
 KillMode=process
+# When the system shuts down, sbxd first shuts sandboxes down cleanly, which may take up to 40 seconds.
+TimeoutStopSec=60
 # sbxd manages sandbox networking: tap devices, an nftables table and DNS resolvers on the taps' addresses.
 Restart=on-failure
 

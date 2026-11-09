@@ -150,6 +150,11 @@ func (p Policy) Prefixes() []PrefixRule {
 	return p.prefixes
 }
 
+// CoversAddr reports whether an address or range entry includes addr.
+func (p Policy) CoversAddr(addr netip.Addr) bool {
+	return slices.ContainsFunc(p.prefixes, func(r PrefixRule) bool { return r.Prefix.Contains(addr) })
+}
+
 // All reports whether the policy contains "*", which allows every public address on every port.
 func (p Policy) All() bool {
 	return p.all

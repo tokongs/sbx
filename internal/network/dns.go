@@ -16,9 +16,11 @@ import (
 // lets the sandbox connect to the addresses it hands out. Sandboxes can't use other DNS servers, so these are the
 // only names they can reach.
 type resolver struct {
-	policy   Policy
-	guestIP  netip.Addr
-	upstream []string
+	policy  Policy
+	guestIP netip.Addr
+	// sandboxes is the range sandbox addresses come from, which no answer may open.
+	sandboxes netip.Prefix
+	upstream  []string
 	// allow lets the sandbox connect to addrs on ports.
 	allow func(addrs []netip.Addr, ports []uint16) error
 
@@ -102,24 +104,39 @@ func (r *resolver) answer(from net.Addr, q *dns.Msg) *dns.Msg {
 		return resp
 	}
 
-	var addrs []netip.Addr
+	var addrs, denied []netip.Addr
 
 	answers := resp.Answer[:0]
 
 	for _, rr := range resp.Answer {
 		if a, ok := rr.(*dns.A); ok {
 			addr, ok := netip.AddrFromSlice(a.A.To4())
-			if !ok || neverReachable(addr) {
-				continue
-			}
 
-			addrs = append(addrs, addr)
+			switch {
+			case !ok || neverReachable(addr) || r.sandboxes.Contains(addr):
+				denied = append(denied, addr)
+				continue
+			case isPrivate(addr):
+				// A name can't open a private address: whoever controls its DNS could point it anywhere on the
+				// host's networks. Only entries that name the address or its range can, and then they already have.
+				if !r.policy.CoversAddr(addr) {
+					denied = append(denied, addr)
+					continue
+				}
+			default:
+				addrs = append(addrs, addr)
+			}
 		}
 
 		answers = append(answers, rr)
 	}
 
 	resp.Answer = answers
+
+	if len(denied) > 0 {
+		r.logf("DENY  %s -> %s (private or host addresses need an address or range entry)", name,
+			joinAddrs(denied))
+	}
 
 	// Open the firewall before answering, so the sandbox's first connection already gets through.
 	if err := r.allow(addrs, ports); err != nil {
@@ -188,6 +205,15 @@ func addrOf(a net.Addr) (netip.Addr, bool) {
 func neverReachable(a netip.Addr) bool {
 	return !a.Is4() || a.IsLoopback() || a.IsUnspecified() || a.IsLinkLocalUnicast() || a.IsMulticast() ||
 		a.As4()[0] == 0 || a.As4()[0] >= 240
+}
+
+// cgnat is the shared address space VPNs such as Tailscale use. It matches the private4 set with the ranges
+// netip.Addr.IsPrivate covers.
+var cgnat = netip.MustParsePrefix("100.64.0.0/10")
+
+// isPrivate reports whether an address is in a private range, which only rules naming it can open.
+func isPrivate(a netip.Addr) bool {
+	return a.IsPrivate() || cgnat.Contains(a)
 }
 
 func joinAddrs(addrs []netip.Addr) string {

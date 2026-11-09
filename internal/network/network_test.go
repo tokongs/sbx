@@ -166,7 +166,10 @@ func TestResolver(t *testing.T) {
 	upstream := fakeUpstream(t, map[string][]string{
 		"github.com":      {"140.82.121.4"},
 		"evil.github.com": {"127.0.0.1", "140.82.121.5"},
-		"example.com":     {"93.184.215.14"},
+		"internal.github.com": {
+			"10.1.2.3", "192.168.1.10", "100.100.1.1", "172.16.0.1", "10.234.0.6", "140.82.121.6",
+		},
+		"example.com": {"93.184.215.14"},
 	})
 
 	type allowed struct {
@@ -179,9 +182,10 @@ func TestResolver(t *testing.T) {
 	policy, _ := ParsePolicy([]string{"github.com", "*.github.com:22"})
 	guest := netip.MustParseAddr("10.234.0.2")
 	r := &resolver{
-		policy:   policy,
-		guestIP:  guest,
-		upstream: []string{upstream},
+		policy:    policy,
+		guestIP:   guest,
+		sandboxes: DefaultSubnet,
+		upstream:  []string{upstream},
 		allow: func(addrs []netip.Addr, ports []uint16) error {
 			got = append(got, allowed{addrs, ports})
 			return nil
@@ -227,9 +231,44 @@ func TestResolver(t *testing.T) {
 		t.Errorf("AAAA for an allowed name = %v, want an empty answer", resp)
 	}
 
+	// Names can't open private addresses or other sandboxes, whoever controls their DNS.
+	got = nil
+	if resp := query("internal.github.com", dns.TypeA); len(resp.Answer) != 1 {
+		t.Errorf("answer with private addresses = %v, want only the public one", resp.Answer)
+	}
+
+	if len(got) != 1 || len(got[0].addrs) != 1 || got[0].addrs[0].String() != "140.82.121.6" {
+		t.Errorf("firewall opened for %v, want only 140.82.121.6", got)
+	}
+
+	// An address entry makes its private addresses resolvable, but the entry's own rule opens them.
+	r.policy, _ = ParsePolicy([]string{"*.github.com:22", "192.168.1.0/24:22"})
+	got = nil
+
+	resp := query("internal.github.com", dns.TypeA)
+	if len(resp.Answer) != 2 {
+		t.Errorf("answer = %v, want the public and the 192.168.1.10 addresses", resp.Answer)
+	}
+
+	if len(got) != 1 || len(got[0].addrs) != 1 || got[0].addrs[0].String() != "140.82.121.6" {
+		t.Errorf("firewall opened for %v, want only 140.82.121.6", got)
+	}
+
 	// Another sandbox mustn't be able to open this one's firewall.
 	other := &net.UDPAddr{IP: net.ParseIP("10.234.0.6"), Port: 40000}
 	if resp := r.answer(other, new(dns.Msg).SetQuestion("github.com.", dns.TypeA)); resp.Rcode != dns.RcodeRefused {
 		t.Errorf("query from another address: rcode %d, want REFUSED", resp.Rcode)
+	}
+}
+
+func TestBaseRulesetIsolatesSandboxes(t *testing.T) {
+	script := baseRuleset(DefaultSubnet)
+
+	drop := `iifname "sbx*" ip daddr 10.234.0.0/16 counter drop`
+	vmap := `iifname "sbx*" iifname vmap @vms`
+
+	// Traffic to other sandboxes is dropped before any sandbox's own rules, which could otherwise accept it.
+	if i, j := strings.Index(script, drop), strings.Index(script, vmap); i < 0 || j < 0 || i > j {
+		t.Errorf("ruleset doesn't drop the sandbox subnet before the per-sandbox rules:\n%s", script)
 	}
 }

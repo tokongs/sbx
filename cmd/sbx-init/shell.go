@@ -19,15 +19,15 @@ import (
 // defaultPath is used when the image doesn't set PATH, matching Docker's default.
 const defaultPath = "/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin"
 
-// serveShells accepts vsock connections on api.ShellPort and runs an interactive shell for each.
-func serveShells(cfg api.ContainerConfig, r *reaper) error {
+// serveVsock accepts connections on a vsock port and handles each in its own goroutine.
+func serveVsock(port uint32, handle func(conn *os.File)) error {
 	fd, err := unix.Socket(unix.AF_VSOCK, unix.SOCK_STREAM|unix.SOCK_CLOEXEC, 0)
 	if err != nil {
 		return fmt.Errorf("create vsock socket: %w", err)
 	}
 
-	if err := unix.Bind(fd, &unix.SockaddrVM{CID: unix.VMADDR_CID_ANY, Port: api.ShellPort}); err != nil {
-		return fmt.Errorf("bind vsock port %d: %w", api.ShellPort, err)
+	if err := unix.Bind(fd, &unix.SockaddrVM{CID: unix.VMADDR_CID_ANY, Port: port}); err != nil {
+		return fmt.Errorf("bind vsock port %d: %w", port, err)
 	}
 
 	if err := unix.Listen(fd, 16); err != nil {
@@ -44,14 +44,14 @@ func serveShells(cfg api.ContainerConfig, r *reaper) error {
 			return fmt.Errorf("accept: %w", err)
 		}
 
-		go serveShell(os.NewFile(uintptr(nfd), "vsock"), cfg, r)
+		go handle(os.NewFile(uintptr(nfd), "vsock"))
 	}
 }
 
 // serveShell runs one shell on a new pty and connects it to conn until the shell exits or conn closes. sbxd sends
 // "<rows> <cols> <TERM>\n" before anything else.
 func serveShell(conn *os.File, cfg api.ContainerConfig, r *reaper) {
-	defer conn.Close()
+	defer closeConn(conn)
 
 	if err := runShell(conn, cfg, r); err != nil {
 		log.Printf("shell: %v", err)
@@ -60,7 +60,7 @@ func serveShell(conn *os.File, cfg api.ContainerConfig, r *reaper) {
 }
 
 func runShell(conn *os.File, cfg api.ContainerConfig, r *reaper) error {
-	line, err := readLine(conn)
+	line, err := readLine(conn, 256)
 	if err != nil {
 		return fmt.Errorf("read terminal settings: %w", err)
 	}
@@ -68,9 +68,11 @@ func runShell(conn *os.File, cfg api.ContainerConfig, r *reaper) error {
 	var (
 		rows, cols uint16
 		term       string
+		proto      int
 	)
 
-	if _, err := fmt.Sscan(line, &rows, &cols, &term); err != nil {
+	// The protocol version is optional: older sbxd versions send only the size and TERM.
+	if n, err := fmt.Sscan(line, &rows, &cols, &term, &proto); n < 3 {
 		return fmt.Errorf("parse terminal settings %q: %w", line, err)
 	}
 
@@ -113,7 +115,12 @@ func runShell(conn *os.File, cfg api.ContainerConfig, r *reaper) error {
 
 	// The user went away: hang up the shell's session, as a terminal closing would.
 	go func() {
-		io.Copy(master, conn)
+		if proto >= api.ShellFramed {
+			copyShellFrames(master, conn)
+		} else {
+			io.Copy(master, conn)
+		}
+
 		unix.Kill(-pid, unix.SIGHUP)
 	}()
 
@@ -135,12 +142,41 @@ func runShell(conn *os.File, cfg api.ContainerConfig, r *reaper) error {
 	return nil
 }
 
+// copyShellFrames writes input frames from conn to the terminal and applies resizes, until conn ends.
+func copyShellFrames(master, conn *os.File) {
+	for {
+		typ, payload, err := api.ReadFrame(conn)
+		if err != nil {
+			return
+		}
+
+		switch typ {
+		case api.FrameStdin:
+			if _, err := master.Write(payload); err != nil {
+				return
+			}
+		case api.FrameResize:
+			rows, cols, err := api.ParseResize(payload)
+			if err != nil {
+				log.Printf("shell: %v", err)
+				continue
+			}
+
+			// Setting the size on the master also signals SIGWINCH to the terminal's foreground process group.
+			ws := &unix.Winsize{Row: rows, Col: cols}
+			if err := unix.IoctlSetWinsize(int(master.Fd()), unix.TIOCSWINSZ, ws); err != nil {
+				log.Printf("shell: resize: %v", err)
+			}
+		}
+	}
+}
+
 // readLine reads up to a newline one byte at a time, so nothing after it is consumed.
-func readLine(f *os.File) (string, error) {
+func readLine(f *os.File, limit int) (string, error) {
 	var line []byte
 
 	b := make([]byte, 1)
-	for len(line) < 256 {
+	for len(line) < limit {
 		if _, err := f.Read(b); err != nil {
 			return "", err
 		}
@@ -235,4 +271,15 @@ func workDir(imageDir, home string) string {
 	}
 
 	return "/"
+}
+
+// closeConn shuts a vsock connection down and closes it. Close alone isn't enough: the descriptor is blocking, so
+// Go defers the real close until a goroutine blocked reading it returns, which it won't until the peer hangs up,
+// and the peer is waiting for this side to hang up first. Shutdown takes effect at once and wakes that reader.
+func closeConn(conn *os.File) {
+	if rc, err := conn.SyscallConn(); err == nil {
+		rc.Control(func(fd uintptr) { unix.Shutdown(int(fd), unix.SHUT_RDWR) })
+	}
+
+	conn.Close()
 }

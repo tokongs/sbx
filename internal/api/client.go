@@ -130,9 +130,22 @@ func (c *Client) Launch(ctx context.Context, req LaunchRequest) (Sandbox, error)
 	return out, err
 }
 
-// Stop terminates a sandbox.
+// Stop shuts a sandbox down and returns once it has stopped. Its disk is kept, so it can be started again.
 func (c *Client) Stop(ctx context.Context, id string) error {
 	return c.do(ctx, http.MethodPost, "/v1/sandboxes/"+url.PathEscape(id)+"/stop", nil, nil, nil)
+}
+
+// Start boots a stopped sandbox again from its disk.
+func (c *Client) Start(ctx context.Context, id string) (Sandbox, error) {
+	var out Sandbox
+	err := c.do(ctx, http.MethodPost, "/v1/sandboxes/"+url.PathEscape(id)+"/start", nil, nil, &out)
+
+	return out, err
+}
+
+// Destroy stops a sandbox if it is running and deletes it with its disk.
+func (c *Client) Destroy(ctx context.Context, id string) error {
+	return c.do(ctx, http.MethodDelete, "/v1/sandboxes/"+url.PathEscape(id), nil, nil, nil)
 }
 
 // Console returns up to the last tail bytes of a sandbox's console log.
@@ -168,35 +181,139 @@ func (c *Client) sandboxLog(ctx context.Context, id, name string, tail int) (str
 	return string(data), err
 }
 
-// Shell opens an interactive shell in a sandbox, sized rows by cols. The returned connection carries the terminal's
-// raw bytes in both directions until the shell exits.
-func (c *Client) Shell(ctx context.Context, id string, rows, cols uint16, term string) (io.ReadWriteCloser, error) {
+// ShellConn is a connection to a sandbox shell. Reads return the terminal's raw output until the shell exits.
+type ShellConn struct {
+	io.ReadWriteCloser
+
+	// Framed reports whether the guest takes input as frames (see WriteFrame): FrameStdin for input and FrameResize
+	// to resize the terminal. Shells in images built before framing take raw input and can't be resized.
+	Framed bool
+}
+
+// Shell opens an interactive shell in a sandbox, sized rows by cols.
+func (c *Client) Shell(ctx context.Context, id string, rows, cols uint16, term string) (*ShellConn, error) {
+	q := url.Values{
+		"rows":  {strconv.Itoa(int(rows))},
+		"cols":  {strconv.Itoa(int(cols))},
+		"term":  {term},
+		"proto": {strconv.Itoa(ShellFramed)},
+	}
+
+	conn, hdr, err := c.upgrade(ctx, "/v1/sandboxes/"+url.PathEscape(id)+"/shell", q, ShellProtocol)
+	if err != nil {
+		return nil, err
+	}
+
+	return &ShellConn{ReadWriteCloser: conn, Framed: hdr.Get(ShellProtoHeader) == strconv.Itoa(ShellFramed)}, nil
+}
+
+// Exec starts a command in a sandbox. The returned connection carries frames (see WriteFrame): FrameStdin from the
+// caller, FrameStdout, FrameStderr and finally FrameExit from the guest. Use RunExec for the common case.
+func (c *Client) Exec(ctx context.Context, id string, req ExecRequest) (io.ReadWriteCloser, error) {
+	if len(req.Args) == 0 {
+		return nil, errors.New("exec needs a command")
+	}
+
+	conn, _, err := c.upgrade(ctx, "/v1/sandboxes/"+url.PathEscape(id)+"/exec", nil, ExecProtocol)
+	if err != nil {
+		return nil, err
+	}
+
+	line, err := json.Marshal(req)
+	if err != nil {
+		conn.Close()
+		return nil, err
+	}
+
+	if _, err := conn.Write(append(line, '\n')); err != nil {
+		conn.Close()
+		return nil, err
+	}
+
+	return conn, nil
+}
+
+// RunExec runs a command in a sandbox with the given standard streams and returns its exit status. A nil stdin
+// gives the command an empty one.
+func (c *Client) RunExec(
+	ctx context.Context, id string, req ExecRequest, stdin io.Reader, stdout, stderr io.Writer,
+) (int, error) {
+	conn, err := c.Exec(ctx, id, req)
+	if err != nil {
+		return -1, err
+	}
+	defer conn.Close()
+
+	go func() {
+		if stdin != nil {
+			io.Copy(FrameWriter{W: conn, Type: FrameStdin}, stdin)
+		}
+
+		WriteFrame(conn, FrameStdin, nil)
+	}()
+
+	// Closing the connection when ctx ends unblocks the read below.
+	stop := context.AfterFunc(ctx, func() { conn.Close() })
+	defer stop()
+
+	for {
+		typ, payload, err := ReadFrame(conn)
+		if err != nil {
+			if ctx.Err() != nil {
+				return -1, ctx.Err()
+			}
+
+			return -1, fmt.Errorf("exec: %w", err)
+		}
+
+		switch typ {
+		case FrameStdout:
+			if _, err := stdout.Write(payload); err != nil {
+				return -1, err
+			}
+		case FrameStderr:
+			if _, err := stderr.Write(payload); err != nil {
+				return -1, err
+			}
+		case FrameExit:
+			return ParseExit(payload)
+		}
+	}
+}
+
+// upgrade sends an HTTP upgrade request to protocol and returns the raw connection and the response's headers once
+// sbxd switched to it.
+func (c *Client) upgrade(
+	ctx context.Context, path string, q url.Values, protocol string,
+) (io.ReadWriteCloser, http.Header, error) {
 	if c.socket == "" {
-		return nil, errors.New("shell needs a client connected to the sbxd socket")
+		return nil, nil, errors.New("this needs a client connected to the sbxd socket")
 	}
 
 	var d net.Dialer
 
 	conn, err := d.DialContext(ctx, "unix", c.socket)
 	if err != nil {
-		return nil, c.wrapDialError(err)
+		return nil, nil, c.wrapDialError(err)
 	}
 
-	q := url.Values{"rows": {strconv.Itoa(int(rows))}, "cols": {strconv.Itoa(int(cols))}, "term": {term}}
+	u := c.base + path
+	if len(q) > 0 {
+		u += "?" + q.Encode()
+	}
 
-	req, err := http.NewRequestWithContext(ctx, http.MethodGet,
-		c.base+"/v1/sandboxes/"+url.PathEscape(id)+"/shell?"+q.Encode(), nil)
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, u, nil)
 	if err != nil {
 		conn.Close()
-		return nil, err
+		return nil, nil, err
 	}
 
 	req.Header.Set("Connection", "Upgrade")
-	req.Header.Set("Upgrade", ShellProtocol)
+	req.Header.Set("Upgrade", protocol)
 
 	if err := req.Write(conn); err != nil {
 		conn.Close()
-		return nil, err
+		return nil, nil, err
 	}
 
 	br := bufio.NewReader(conn)
@@ -204,17 +321,17 @@ func (c *Client) Shell(ctx context.Context, id string, rows, cols uint16, term s
 	resp, err := http.ReadResponse(br, req)
 	if err != nil {
 		conn.Close()
-		return nil, err
+		return nil, nil, err
 	}
 
 	if resp.StatusCode != http.StatusSwitchingProtocols {
 		defer conn.Close()
 		defer resp.Body.Close()
 
-		return nil, decodeError(resp)
+		return nil, nil, decodeError(resp)
 	}
 
-	return &upgradedConn{Conn: conn, r: br}, nil
+	return &upgradedConn{Conn: conn, r: br}, resp.Header, nil
 }
 
 // upgradedConn reads through the buffered reader the HTTP response was parsed with, which may already hold the

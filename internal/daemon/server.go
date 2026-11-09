@@ -45,7 +45,10 @@ func NewServer(reg *registry.Registry, mgr *sandbox.Manager, events *Broker) *Se
 	s.mux.HandleFunc("GET /v1/sandboxes", s.listSandboxes)
 	s.mux.HandleFunc("POST /v1/sandboxes", s.launch)
 	s.mux.HandleFunc("POST /v1/sandboxes/{id}/stop", s.stop)
+	s.mux.HandleFunc("POST /v1/sandboxes/{id}/start", s.start)
+	s.mux.HandleFunc("DELETE /v1/sandboxes/{id}", s.destroy)
 	s.mux.HandleFunc("GET /v1/sandboxes/{id}/shell", s.shell)
+	s.mux.HandleFunc("GET /v1/sandboxes/{id}/exec", s.exec)
 	s.mux.HandleFunc("GET /v1/sandboxes/{id}/console", s.logHandler(s.sandboxes.Console))
 	s.mux.HandleFunc("GET /v1/sandboxes/{id}/network", s.logHandler(s.sandboxes.NetworkLog))
 	s.mux.HandleFunc("GET /v1/events", s.streamEvents)
@@ -174,7 +177,7 @@ func (s *Server) launch(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	sb, err := s.sandboxes.Launch(req.KernelID, req.RootfsID, req.Network)
+	sb, err := s.sandboxes.Launch(req)
 	if err != nil {
 		writeError(w, err)
 		return
@@ -185,6 +188,25 @@ func (s *Server) launch(w http.ResponseWriter, r *http.Request) {
 
 func (s *Server) stop(w http.ResponseWriter, r *http.Request) {
 	if err := s.sandboxes.Stop(r.PathValue("id")); err != nil {
+		writeError(w, err)
+		return
+	}
+
+	w.WriteHeader(http.StatusNoContent)
+}
+
+func (s *Server) start(w http.ResponseWriter, r *http.Request) {
+	sb, err := s.sandboxes.Start(r.PathValue("id"))
+	if err != nil {
+		writeError(w, err)
+		return
+	}
+
+	writeJSON(w, http.StatusOK, sb)
+}
+
+func (s *Server) destroy(w http.ResponseWriter, r *http.Request) {
+	if err := s.sandboxes.Destroy(r.PathValue("id")); err != nil {
 		writeError(w, err)
 		return
 	}
@@ -226,8 +248,8 @@ func serveLog(w http.ResponseWriter, r *http.Request, read func(id string, limit
 // termPattern limits the TERM a client may pass to the guest to plausible terminal names.
 var termPattern = regexp.MustCompile(`^[A-Za-z0-9._+-]{1,64}$`)
 
-// shell upgrades the connection to a raw byte stream to the shell the sbx rootfs serves on vsock. The terminal size
-// and TERM are query parameters and are sent to the guest before any input.
+// shell upgrades the connection to a stream to the shell the sbx rootfs serves on vsock. The terminal size, TERM and
+// protocol version are query parameters and are sent to the guest before any input.
 func (s *Server) shell(w http.ResponseWriter, r *http.Request) {
 	if !strings.EqualFold(r.Header.Get("Upgrade"), api.ShellProtocol) {
 		writeError(w, api.Invalidf("shell requires an Upgrade: %s request", api.ShellProtocol))
@@ -248,16 +270,59 @@ func (s *Server) shell(w http.ResponseWriter, r *http.Request) {
 		term = "xterm-256color"
 	}
 
-	guest, err := s.sandboxes.DialGuest(r.Context(), r.PathValue("id"), api.ShellPort)
+	header := fmt.Sprintf("%d %d %s", rows, cols, term)
+
+	// Framed input arrived with exec support, so guests that serve exec understand it. Older images keep raw input,
+	// and the client learns which it got from the response.
+	proto := 1
+	if p, err := strconv.Atoi(q.Get("proto")); err == nil && p >= api.ShellFramed && s.guestServesExec(r) {
+		proto = api.ShellFramed
+		header += " " + strconv.Itoa(proto)
+	}
+
+	w.Header().Set(api.ShellProtoHeader, strconv.Itoa(proto))
+
+	s.relay(w, r, api.ShellPort, api.ShellProtocol, header+"\n")
+}
+
+// guestServesExec reports whether a sandbox's init listens on the exec port, which tells sbx-init versions apart.
+func (s *Server) guestServesExec(r *http.Request) bool {
+	conn, err := s.sandboxes.DialGuest(r.Context(), r.PathValue("id"), api.ExecPort)
+	if err != nil {
+		return false
+	}
+
+	conn.Close()
+
+	return true
+}
+
+// exec upgrades the connection to a stream to the command runner the sbx rootfs serves on vsock. The client sends
+// the command itself after the upgrade.
+func (s *Server) exec(w http.ResponseWriter, r *http.Request) {
+	if !strings.EqualFold(r.Header.Get("Upgrade"), api.ExecProtocol) {
+		writeError(w, api.Invalidf("exec requires an Upgrade: %s request", api.ExecProtocol))
+		return
+	}
+
+	s.relay(w, r, api.ExecPort, api.ExecProtocol, "")
+}
+
+// relay connects to a guest vsock port, sends it header, upgrades the client's connection to protocol and copies
+// bytes both ways until the guest ends the stream.
+func (s *Server) relay(w http.ResponseWriter, r *http.Request, port uint32, protocol, header string) {
+	guest, err := s.sandboxes.DialGuest(r.Context(), r.PathValue("id"), port)
 	if err != nil {
 		writeError(w, err)
 		return
 	}
 	defer guest.Close()
 
-	if _, err := fmt.Fprintf(guest, "%d %d %s\n", rows, cols, term); err != nil {
-		writeError(w, fmt.Errorf("start shell: %w", err))
-		return
+	if header != "" {
+		if _, err := io.WriteString(guest, header); err != nil {
+			writeError(w, fmt.Errorf("connect to guest: %w", err))
+			return
+		}
 	}
 
 	client, buf, err := http.NewResponseController(w).Hijack()
@@ -267,20 +332,28 @@ func (s *Server) shell(w http.ResponseWriter, r *http.Request) {
 	}
 	defer client.Close()
 
-	// The server's timeouts don't apply to a shell, which stays open as long as the user wants.
+	// The server's timeouts don't apply to these streams, which stay open as long as the client wants.
 	if err := client.SetDeadline(time.Time{}); err != nil {
-		log.Printf("shell: clear deadline: %v", err)
+		log.Printf("%s: clear deadline: %v", protocol, err)
 		return
 	}
 
-	fmt.Fprintf(buf, "HTTP/1.1 101 Switching Protocols\r\nUpgrade: %s\r\nConnection: Upgrade\r\n\r\n",
-		api.ShellProtocol)
+	fmt.Fprintf(buf, "HTTP/1.1 101 Switching Protocols\r\nUpgrade: %s\r\nConnection: Upgrade\r\n", protocol)
+
+	for name, values := range w.Header() {
+		for _, v := range values {
+			fmt.Fprintf(buf, "%s: %s\r\n", name, v)
+		}
+	}
+
+	fmt.Fprint(buf, "\r\n")
+
 	if err := buf.Flush(); err != nil {
 		return
 	}
 
-	// When the user's side ends, half-close the guest so the shell sees end of input. The shell exiting ends the
-	// guest stream, which closes both connections when this handler returns.
+	// When the client's side ends, half-close the guest so it sees end of input. The guest ending its stream closes
+	// both connections when this handler returns.
 	go func() {
 		io.Copy(guest, buf)
 
