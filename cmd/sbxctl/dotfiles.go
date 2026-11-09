@@ -102,7 +102,10 @@ func copyDotfiles(ctx context.Context, c *api.Client, ref string, entries []stri
 		return err
 	}
 
-	var files []dotfile
+	var (
+		files  []dotfile
+		copied []string
+	)
 
 	for _, e := range entries {
 		f, err := parseDotfile(home, e)
@@ -110,7 +113,18 @@ func copyDotfiles(ctx context.Context, c *api.Client, ref string, entries []stri
 			return err
 		}
 
+		// One missing entry, such as a token not set up on this machine, shouldn't keep the others out.
+		if _, err := os.Stat(filepath.Join(home, f.src)); errors.Is(err, fs.ErrNotExist) {
+			fmt.Fprintf(os.Stderr, "warning: dotfile %s doesn't exist; skipping it\n", e)
+			continue
+		}
+
 		files = append(files, f)
+		copied = append(copied, e)
+	}
+
+	if len(files) == 0 {
+		return nil
 	}
 
 	pr, pw := io.Pipe()
@@ -136,7 +150,7 @@ func copyDotfiles(ctx context.Context, c *api.Client, ref string, entries []stri
 		return fmt.Errorf("copy dotfiles: tar in the sandbox exited with %d: %s", code, strings.TrimSpace(stderr.String()))
 	}
 
-	fmt.Fprintf(os.Stderr, "dotfiles: copied %s\n", strings.Join(entries, ", "))
+	fmt.Fprintf(os.Stderr, "dotfiles: copied %s\n", strings.Join(copied, ", "))
 
 	return nil
 }

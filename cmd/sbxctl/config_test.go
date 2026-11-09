@@ -24,6 +24,7 @@ memory = 8192
 disk = 32
 dir = "~/src/proj"
 allow = ["proxy.golang.org", "api.anthropic.com"]
+remotes = { origin = "https://github.com/example/proj.git" }
 `)
 
 	// The file is found from subdirectories, as .git is.
@@ -43,6 +44,10 @@ allow = ["proxy.golang.org", "api.anthropic.com"]
 
 	if !cfg.allowSet || !slices.Equal(cfg.Allow, []string{"proxy.golang.org", "api.anthropic.com"}) {
 		t.Errorf("allow = %q (set %v)", cfg.Allow, cfg.allowSet)
+	}
+
+	if cfg.Remotes["origin"] != "https://github.com/example/proj.git" {
+		t.Errorf("remotes = %v", cfg.Remotes)
 	}
 
 	if cfg.projectDir() != project {

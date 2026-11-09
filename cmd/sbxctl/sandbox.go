@@ -8,6 +8,7 @@ import (
 	"flag"
 	"fmt"
 	"io"
+	"maps"
 	"os"
 	"os/exec"
 	"os/signal"
@@ -188,6 +189,7 @@ func launch(ctx context.Context, c *api.Client, args []string) error {
 			return err
 		}
 
+		r.remotes = cfg.Remotes
 		src = &r
 	}
 
@@ -466,6 +468,8 @@ func (l *lockedWriter) Write(p []byte) (int, error) {
 type hostRepo struct {
 	root   string
 	branch string
+	// remotes are Git remotes, by name, to add to the copy in the sandbox.
+	remotes map[string]string
 }
 
 func openHostRepo(dir string) (hostRepo, error) {
@@ -526,6 +530,12 @@ git -C "$2" config receive.denyCurrentBranch updateInstead
 	if _, err := guestOutput(ctx, c, ref, "sh", "-c", script, "sh", repo.branch, dir, userName,
 		userEmail); err != nil {
 		return fmt.Errorf("create repository in sandbox: %w", err)
+	}
+
+	for _, name := range slices.Sorted(maps.Keys(repo.remotes)) {
+		if _, err := guestOutput(ctx, c, ref, "git", "-C", dir, "remote", "add", name, repo.remotes[name]); err != nil {
+			return fmt.Errorf("add remote %s in sandbox: %w", name, err)
+		}
 	}
 
 	remote := "sbx-" + ref

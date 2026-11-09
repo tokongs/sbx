@@ -101,6 +101,8 @@ func TestRepoRoundTrip(t *testing.T) {
 		t.Errorf("branch = %q, want feature", repo.branch)
 	}
 
+	repo.remotes = map[string]string{"origin": "https://github.com/example/proj.git"}
+
 	c := api.NewClient(socket)
 	guest := filepath.Join(tmp, "guest", "repo")
 	sb := api.Sandbox{ID: "vm-0123456789ab", Name: "dev"}
@@ -116,6 +118,11 @@ func TestRepoRoundTrip(t *testing.T) {
 
 	if data, err := os.ReadFile(filepath.Join(guest, "README")); err != nil || string(data) != "hello\n" {
 		t.Errorf("sandbox README = %q, %v; want the host's file", data, err)
+	}
+
+	// Remotes from sbx.toml are added to the sandbox's copy, so it can fetch from upstream itself.
+	if got := git(t, guest, "remote", "get-url", "origin"); got != "https://github.com/example/proj.git" {
+		t.Errorf("sandbox origin = %q, want the configured URL", got)
 	}
 
 	if got := git(t, host, "remote", "get-url", "sbx-dev"); got != "sbx://dev"+guest {

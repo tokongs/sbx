@@ -37,6 +37,10 @@ type config struct {
 	// Dir is where the repository goes in the sandbox (default ~/<repository name>).
 	Dir string `toml:"dir"`
 
+	// Remotes are Git remotes to add to the repository in the sandbox, by name, such as an HTTPS origin the sandbox
+	// can fetch from with a read-only token.
+	Remotes map[string]string `toml:"remotes"`
+
 	// Allow is the network allowlist. Unset means the image's own list; an empty list means no network.
 	Allow    []string `toml:"allow"`
 	allowSet bool

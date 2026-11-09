@@ -167,6 +167,7 @@ sbxctl uses the nearest `sbx.toml` in the current directory or its parents, as G
 | `memory` | 2048 | Memory in MiB. The guest only takes what it uses. |
 | `disk` | 16 | Root filesystem size in GiB. Smaller images grow to it; larger ones keep their size. See [Disk space](#disk-space). |
 | `dir` | `~/<repository name>` | Where the repository goes in the sandbox. |
+| `remotes` | none | Git remotes to add to the sandbox's copy, e.g. `{ origin = "https://github.com/me/proj.git" }`, so it can fetch upstream itself. Give it a read-only token, never one that can push. |
 | `allow` | the image's `sbx.network.allow` label | The network allowlist (see [Networking](#networking)). `[]` means no network at all. |
 
 Unknown settings are reported as warnings and ignored, so a file written for a newer sbxctl still works. Flags override
@@ -191,7 +192,9 @@ They are only added to sandboxes that already have network access, so a sandbox 
 default, it's the image user's login shell, so put the shell in your images and its config in `dotfiles`.
 
 `dotfiles` are files and directories under your home directory that `launch` copies into every new sandbox, to the
-same place under the sandbox user's home. Symbolic links are followed, so dotfiles linked into place by tools such as
+same place under the sandbox user's home, or elsewhere with `host:sandbox`: `"~/.config/sbx/gh:~/.config/gh"` gives
+sandboxes their own GitHub CLI config, for example one holding a read-only token, instead of your own. Entries that
+don't exist are skipped with a warning. Symbolic links are followed, so dotfiles linked into place by tools such as
 GNU Stow work. After changing them, `sbxctl dotfiles` copies them into a sandbox again; files removed on the host stay
 in the sandbox. Everything you list is readable by whatever runs in the sandbox, so don't list credentials, such as
 `~/.config/github-copilot`, `~/.aws` or `~/.ssh`. Your config also needs the right tools in the image: a Neovim config
