@@ -123,10 +123,18 @@ wails3 task images:import   # build the kernel and the default rootfs, import th
 wails3 task example:go      # build examples/go into a rootfs named go-dev
 ```
 
-- `images/kernel` builds an uncompressed x86_64 `vmlinux` from the Firecracker 6.1 guest config, which is vendored
-  from the Firecracker v1.17.0 release. Set `KERNEL_VERSION=6.1.x` to pick another patch release, and edit
-  `microvm-x86_64-6.1.config` to change kernel options. Built-in (`=y`) options are needed, since the guest can't
-  load modules.
+- `images/kernel` builds an uncompressed x86_64 `vmlinux`. The default is Linux 7.3.3 with
+  `microvm-x86_64-7.3.config`, derived from Firecracker v1.17.0's 6.1 guest config (`microvm-x86_64-6.1.config`,
+  also vendored) with `make olddefconfig`. Pick another release with `KERNEL_VERSION` and the config for its series
+  with `KERNEL_CONFIG`, e.g. `wails3 task images:import KERNEL_VERSION=6.1.192 KERNEL_CONFIG=microvm-x86_64-6.1.config`.
+  Edit the config to change kernel options. Built-in (`=y`) options are needed, since the guest can't load modules.
+
+  Why 7.3: under heavy disk writes, 6.1.192 guests can hit an ext4 NULL pointer dereference in
+  `ext4_mb_load_buddy_gfp`, a regression in the 6.1 stable series, which wedges the sandbox. 7.3 is a stable but not
+  long-term branch, so move to the next stable release when it reaches end of life, and Firecracker officially tests
+  only 5.10 and 6.1 guests. A 7.3 guest logs one harmless warning at boot from the Indirect Target Selection
+  mitigation (`its_allocate_thunk` in `__change_page_attr`). To go back, launch with a 6.1 kernel image, such as
+  `sbxctl launch sbx-kernel-6.1 <rootfs>`.
 - `images/rootfs` is the default environment, a small Debian system.
 - `examples/go` is an environment for developing Go services, with gopls, delve, golangci-lint and Neovim
   configured for Go. See its Dockerfile for how to try it.
