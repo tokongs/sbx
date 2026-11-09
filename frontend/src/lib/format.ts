@@ -82,11 +82,31 @@ export function sandboxRef(sb: { id: string; name?: string }): string {
   return sb.name || sb.id;
 }
 
-/** describeResources summarizes a sandbox's CPUs, memory and disk, or returns "" if they aren't known. */
-export function describeResources(r: { cpus?: number; memoryMiB?: number; diskGiB?: number } | undefined): string {
-  if (!r?.cpus) return "";
+/**
+ * describeResources summarizes a sandbox's CPUs, memory and disk, with how much of the disk the host has given it so
+ * far if that is known. It returns "" for sandboxes from sbxd versions that didn't record resources.
+ */
+export function describeResources(
+  r: { cpus?: number; memoryMiB?: number; diskGiB?: number } | undefined,
+  diskUsage?: number,
+): string {
+  if (!r?.cpus) return diskUsage ? `uses ${formatSize(diskUsage)} of disk` : "";
 
   const memory = (r.memoryMiB ?? 0) % 1024 === 0 ? `${(r.memoryMiB ?? 0) / 1024} GiB` : `${r.memoryMiB} MiB`;
+  const disk = diskUsage ? `${formatSize(diskUsage)} of ${r.diskGiB} GiB disk` : `${r.diskGiB} GiB disk`;
 
-  return `${r.cpus} CPU · ${memory} RAM · ${r.diskGiB} GiB disk`;
+  return `${r.cpus} CPU · ${memory} RAM · ${disk}`;
+}
+
+/**
+ * storageLevel rates the host's free space: "low" when a busy sandbox could fill it any moment, "tight" when a new
+ * sandbox might not fit.
+ */
+export function storageLevel(s: { free: number; total: number }): "ok" | "tight" | "low" {
+  const gib = 1024 ** 3;
+
+  if (s.free < 8 * gib || s.free < s.total * 0.03) return "low";
+  if (s.free < 20 * gib || s.free < s.total * 0.1) return "tight";
+
+  return "ok";
 }

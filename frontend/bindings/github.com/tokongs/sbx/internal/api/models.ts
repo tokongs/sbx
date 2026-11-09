@@ -172,6 +172,12 @@ export interface Sandbox {
     "resources": Resources;
 
     /**
+     * DiskUsage is how many bytes the sandbox's files take on the host: its disk, kernel and logs. Listing sandboxes
+     * fills it in.
+     */
+    "diskUsage"?: number;
+
+    /**
      * Boot is what sbxd needs to boot the sandbox again, independent of the registry images it was created from.
      */
     "boot": BootConfig;
@@ -189,3 +195,19 @@ export enum SandboxState {
     SandboxRunning = "running",
     SandboxStopped = "stopped",
 };
+
+/**
+ * Storage describes the filesystem sbxd keeps images and sandboxes on.
+ */
+export interface Storage {
+    /**
+     * Dir is sbxd's data directory.
+     */
+    "dir": string;
+
+    /**
+     * Free is how many bytes are left for sandboxes and images to grow into, and Total the filesystem's size.
+     */
+    "free": number;
+    "total": number;
+}

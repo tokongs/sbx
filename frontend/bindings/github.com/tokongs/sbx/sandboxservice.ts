@@ -63,3 +63,10 @@ export function StartSandbox(id: string): $CancellablePromise<api$0.Sandbox> {
 export function StopSandbox(id: string): $CancellablePromise<void> {
     return $Call.ByID(3235362393, id);
 }
+
+/**
+ * Storage reports the free space where sbxd keeps images and sandboxes.
+ */
+export function Storage(): $CancellablePromise<api$0.Storage> {
+    return $Call.ByID(2207463251);
+}

@@ -8,6 +8,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"io/fs"
 	"log"
 	"net"
 	"os"
@@ -142,16 +143,59 @@ func New(reg *registry.Registry, net *network.Manager, netErr error) *Manager {
 // List returns a snapshot of all known sandboxes, newest first.
 func (s *Manager) List() []api.Sandbox {
 	s.mu.Lock()
-	defer s.mu.Unlock()
 
 	out := make([]api.Sandbox, 0, len(s.sandboxes))
 	for _, sb := range s.sandboxes {
 		out = append(out, *sb)
 	}
+	s.mu.Unlock()
+
+	for i := range out {
+		out[i].DiskUsage = allocatedBytes(s.sandboxDir(out[i].ID))
+	}
 
 	slices.SortFunc(out, func(a, b api.Sandbox) int { return b.StartedAt.Compare(a.StartedAt) })
 
 	return out
+}
+
+// Storage reports the free space on the filesystem holding sbxd's data, which sandboxes and images grow into.
+func (s *Manager) Storage() (api.Storage, error) {
+	var st unix.Statfs_t
+	if err := unix.Statfs(s.registry.Dir(), &st); err != nil {
+		return api.Storage{}, err
+	}
+
+	return api.Storage{
+		Dir:   s.registry.Dir(),
+		Free:  int64(st.Bavail) * st.Bsize,
+		Total: int64(st.Blocks) * st.Bsize,
+	}, nil
+}
+
+// allocatedBytes is the space the files under dir take on disk, which for sparse files like grown sandbox disks is
+// less than their size. Files hard-linked from elsewhere, such as the kernel, are counted too.
+func allocatedBytes(dir string) int64 {
+	var total int64
+
+	filepath.WalkDir(dir, func(_ string, d fs.DirEntry, err error) error {
+		if err != nil || d.IsDir() {
+			return nil
+		}
+
+		info, err := d.Info()
+		if err != nil {
+			return nil
+		}
+
+		if st, ok := info.Sys().(*syscall.Stat_t); ok {
+			total += st.Blocks * 512
+		}
+
+		return nil
+	})
+
+	return total
 }
 
 // Launch creates a sandbox from the registry kernel and rootfs images a request names, and boots it. The sandbox gets

@@ -155,6 +155,10 @@ type Sandbox struct {
 
 	Resources Resources `json:"resources"`
 
+	// DiskUsage is how many bytes the sandbox's files take on the host: its disk, kernel and logs. Listing sandboxes
+	// fills it in.
+	DiskUsage int64 `json:"diskUsage,omitempty"`
+
 	// Boot is what sbxd needs to boot the sandbox again, independent of the registry images it was created from.
 	Boot BootConfig `json:"boot"`
 }
@@ -202,4 +206,13 @@ type LaunchRequest struct {
 // Error is the body of every non-2xx response.
 type Error struct {
 	Error string `json:"error"`
+}
+
+// Storage describes the filesystem sbxd keeps images and sandboxes on.
+type Storage struct {
+	// Dir is sbxd's data directory.
+	Dir string `json:"dir"`
+	// Free is how many bytes are left for sandboxes and images to grow into, and Total the filesystem's size.
+	Free  int64 `json:"free"`
+	Total int64 `json:"total"`
 }

@@ -51,6 +51,7 @@ func NewServer(reg *registry.Registry, mgr *sandbox.Manager, events *Broker) *Se
 	s.mux.HandleFunc("GET /v1/sandboxes/{id}/exec", s.exec)
 	s.mux.HandleFunc("GET /v1/sandboxes/{id}/console", s.logHandler(s.sandboxes.Console))
 	s.mux.HandleFunc("GET /v1/sandboxes/{id}/network", s.logHandler(s.sandboxes.NetworkLog))
+	s.mux.HandleFunc("GET /v1/storage", s.storage)
 	s.mux.HandleFunc("GET /v1/events", s.streamEvents)
 
 	return s
@@ -165,6 +166,16 @@ func (s *Server) installFromCatalog(w http.ResponseWriter, r *http.Request) {
 	}
 
 	writeJSON(w, http.StatusCreated, img)
+}
+
+func (s *Server) storage(w http.ResponseWriter, r *http.Request) {
+	st, err := s.sandboxes.Storage()
+	if err != nil {
+		writeError(w, err)
+		return
+	}
+
+	writeJSON(w, http.StatusOK, st)
 }
 
 func (s *Server) listSandboxes(w http.ResponseWriter, r *http.Request) {

@@ -2,13 +2,19 @@
   import { onMount } from "svelte";
   import { Clipboard } from "@wailsio/runtime";
   import { SandboxService } from "../bindings/github.com/tokongs/sbx/";
-  import { ImageKind, type Image, type Sandbox } from "../bindings/github.com/tokongs/sbx/internal/api/models";
+  import {
+    ImageKind,
+    type Image,
+    type Sandbox,
+    type Storage,
+  } from "../bindings/github.com/tokongs/sbx/internal/api/models";
   import {
     cleanError,
     describeNetwork,
     describeResources,
     errorMessage,
     formatDuration,
+    formatSize,
     formatTime,
     sandboxRef,
     splitList,
@@ -19,11 +25,13 @@
   let {
     images,
     sandboxes,
+    storage,
     onchange,
     onbrowseimages,
   }: {
     images: Image[];
     sandboxes: Sandbox[];
+    storage: Storage | null;
     onchange: () => Promise<void>;
     onbrowseimages: () => void;
   } = $props();
@@ -65,6 +73,10 @@
   let allowFilledFor = "";
   let rootfs = $derived(rootfses.find((r) => r.id === rootfsID));
   let defaultAllow = $derived((rootfs?.networkAllow ?? []).join(", "));
+
+  // A new sandbox takes a copy of its image at once and can grow to its disk size; warn if the host can't hold that.
+  let diskBytes = $derived(Math.max((diskGiB || defaultDiskGiB) * 1024 ** 3, rootfs?.size ?? 0));
+  let diskTooBig = $derived(!!storage && diskBytes > storage.free);
 
   $effect(() => {
     if (rootfsID !== allowFilledFor) {
@@ -184,7 +196,7 @@
     class:confirm={confirmDestroy === sb.id}
     onclick={() => destroy(sb)}
     disabled={!!busy[sb.id]}
-    title="Delete this sandbox and its disk"
+    title={`Delete this sandbox and its disk${sb.diskUsage ? `, freeing ${formatSize(sb.diskUsage)}` : ""}`}
   >
     <Icon name="trash" />
     {confirmDestroy === sb.id ? "Delete disk?" : "Destroy"}
@@ -254,8 +266,16 @@
         </div>
         <p class="muted small hint">
           A name lets commands use it instead of the ID: <code>sbxctl shell {name.trim() || "myproject"}</code>. Memory is
-          only used as the guest needs it, and the disk is sparse.
+          only used as the guest needs it. The disk starts as a full copy of the environment ({formatSize(
+            rootfs?.size ?? 0,
+          )}) and can grow to its size; deleting files inside the sandbox doesn't give space back to the host.
         </p>
+        {#if diskTooBig && storage}
+          <div class="alert warn">
+            This sandbox can grow to {formatSize(diskBytes)}, but the host only has {formatSize(storage.free)} free. If it
+            fills its disk, the host runs out of space. Pick a smaller disk or free space first.
+          </div>
+        {/if}
 
         <label class="field network">
           <span>
@@ -297,7 +317,7 @@
               {@render title(sb)}
               <span class="row-meta">
                 {imageName(sb.rootfsId)} · up {formatDuration(now - new Date(sb.startedAt).getTime())}
-                {#if describeResources(sb.resources)}· {describeResources(sb.resources)}{/if}
+                {#if describeResources(sb.resources, sb.diskUsage)}· {describeResources(sb.resources, sb.diskUsage)}{/if}
               </span>
               <span class="row-meta">
                 <span title={sb.network?.allow?.join("\n") ?? ""}>{describeNetwork(sb.network?.allow)}</span>
@@ -345,7 +365,7 @@
               {@render title(sb)}
               <span class="row-meta">
                 {imageName(sb.rootfsId)} · last started {formatTime(sb.startedAt)}
-                {#if describeResources(sb.resources)}· {describeResources(sb.resources)}{/if}
+                {#if describeResources(sb.resources, sb.diskUsage)}· {describeResources(sb.resources, sb.diskUsage)}{/if}
               </span>
               {#if sb.error}
                 <span class="row-meta exit selectable" title={sb.error}>{cleanError(sb.error)}</span>
@@ -416,8 +436,15 @@
     gap: 12px;
   }
 
-  .error {
+  .error,
+  .warn {
     margin-top: 12px;
+  }
+
+  .alert.warn {
+    color: var(--warn);
+    border-color: var(--warn);
+    background: transparent;
   }
 
   .row-title {

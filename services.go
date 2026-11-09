@@ -171,6 +171,11 @@ func (s *SandboxService) LaunchSandbox(
 	})
 }
 
+// Storage reports the free space where sbxd keeps images and sandboxes.
+func (s *SandboxService) Storage(ctx context.Context) (api.Storage, error) {
+	return s.client.Storage(ctx)
+}
+
 // StopSandbox shuts a sandbox down, keeping its disk.
 func (s *SandboxService) StopSandbox(ctx context.Context, id string) error {
 	return s.client.Stop(ctx, id)

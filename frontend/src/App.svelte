@@ -1,8 +1,13 @@
 <script lang="ts">
   import { onMount } from "svelte";
   import { ImageService, SandboxService } from "../bindings/github.com/tokongs/sbx/";
-  import { ImageKind, type Image, type Sandbox } from "../bindings/github.com/tokongs/sbx/internal/api/models";
-  import { errorMessage } from "./lib/format";
+  import {
+    ImageKind,
+    type Image,
+    type Sandbox,
+    type Storage,
+  } from "../bindings/github.com/tokongs/sbx/internal/api/models";
+  import { errorMessage, formatSize, storageLevel } from "./lib/format";
   import Icon from "./lib/Icon.svelte";
   import SandboxesView from "./SandboxesView.svelte";
   import ImagesView from "./ImagesView.svelte";
@@ -12,6 +17,9 @@
   let view: View = $state("sandboxes");
   let images: Image[] = $state([]);
   let sandboxes: Sandbox[] = $state([]);
+  // Free space where sbxd keeps images and sandboxes, or null if this sbxd doesn't report it.
+  let storage: Storage | null = $state(null);
+  let level = $derived(storage ? storageLevel(storage) : "ok");
   // Empty while sbxd answers; otherwise why it can't be reached.
   let daemonError = $state("");
   let loaded = $state(false);
@@ -25,6 +33,7 @@
   async function refreshSandboxes(): Promise<void> {
     try {
       sandboxes = (await SandboxService.ListSandboxes()) ?? [];
+      storage = await SandboxService.Storage().catch(() => null);
 
       // Reload images when sbxd comes back, as they may have changed meanwhile.
       if (daemonError || !loaded) {
@@ -67,6 +76,16 @@
       </button>
     </nav>
 
+    {#if storage && !daemonError}
+      <div
+        class="storage {level}"
+        title={`${formatSize(storage.free)} free of ${formatSize(storage.total)} in ${storage.dir}. Sandboxes grow into this space, and deleting files inside one doesn't free it; destroying it does.`}
+      >
+        <Icon name="disk" />
+        {formatSize(storage.free)} free
+      </div>
+    {/if}
+
     <div class="status" class:down={!!daemonError} title={daemonError || "Connected to sbxd"}>
       <span class="dot"></span>
       {#if !loaded}
@@ -91,8 +110,22 @@
       </div>
     {/if}
 
+    {#if loaded && !daemonError && level === "low"}
+      <div class="alert error daemon">
+        <strong>The host is almost out of disk space.</strong>
+        Only {formatSize(storage?.free ?? 0)} is left in <code>{storage?.dir}</code>, which sandboxes keep writing into.
+        Destroy sandboxes you no longer need, or free space on the host.
+      </div>
+    {/if}
+
     {#if view === "sandboxes"}
-      <SandboxesView {images} {sandboxes} onchange={refreshSandboxes} onbrowseimages={() => (view = "images")} />
+      <SandboxesView
+        {images}
+        {sandboxes}
+        {storage}
+        onchange={refreshSandboxes}
+        onbrowseimages={() => (view = "images")}
+      />
     {:else}
       <ImagesView {images} onchange={refreshImages} />
     {/if}
@@ -177,6 +210,28 @@
     color: var(--muted);
     background: var(--surface-2);
     border-radius: 9px;
+  }
+
+  .storage {
+    display: flex;
+    align-items: center;
+    gap: 6px;
+    margin-left: auto;
+    font-size: 0.85rem;
+    color: var(--muted);
+  }
+
+  .storage.tight {
+    color: var(--warn);
+  }
+
+  .storage.low {
+    color: var(--danger);
+    font-weight: 600;
+  }
+
+  .storage + .status {
+    margin-left: 0;
   }
 
   .status {

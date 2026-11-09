@@ -122,6 +122,14 @@ func (c *Client) ListSandboxes(ctx context.Context) ([]Sandbox, error) {
 	return out, err
 }
 
+// Storage reports the free space where sbxd keeps images and sandboxes.
+func (c *Client) Storage(ctx context.Context) (Storage, error) {
+	var out Storage
+	err := c.do(ctx, http.MethodGet, "/v1/storage", nil, nil, &out)
+
+	return out, err
+}
+
 // Launch boots a sandbox.
 func (c *Client) Launch(ctx context.Context, req LaunchRequest) (Sandbox, error) {
 	var out Sandbox

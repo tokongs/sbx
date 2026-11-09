@@ -15,5 +15,6 @@ export type {
     Network,
     NetworkInterface,
     Resources,
-    Sandbox
+    Sandbox,
+    Storage
 } from "./models.js";

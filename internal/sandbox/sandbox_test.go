@@ -332,3 +332,43 @@ func TestRecoverDoesNotBlockOnLiveSandbox(t *testing.T) {
 		time.Sleep(20 * time.Millisecond)
 	}
 }
+
+func TestDiskUsageAndStorage(t *testing.T) {
+	r, err := registry.New(registry.Config{Dir: t.TempDir()})
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	s := New(r, nil, errors.New("networking is disabled in tests"))
+	sb := api.Sandbox{ID: "vm-0123456789ab", State: api.SandboxStopped, StartedAt: time.Now()}
+
+	if err := os.MkdirAll(s.sandboxDir(sb.ID), 0o755); err != nil {
+		t.Fatal(err)
+	}
+
+	if err := s.saveRecord(sb); err != nil {
+		t.Fatal(err)
+	}
+
+	// A grown disk is sparse: 64 MiB in size, but only 1 MiB written.
+	disk, err := os.Create(filepath.Join(s.sandboxDir(sb.ID), "rootfs.ext4"))
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	disk.Write(make([]byte, 1<<20))
+	disk.Truncate(64 << 20)
+	disk.Close()
+
+	s = New(r, nil, errors.New("networking is disabled in tests"))
+
+	usage := s.List()[0].DiskUsage
+	if usage < 1<<20 || usage > 8<<20 {
+		t.Errorf("DiskUsage = %d, want about 1 MiB: what is allocated, not the sparse size", usage)
+	}
+
+	st, err := s.Storage()
+	if err != nil || st.Total <= 0 || st.Free <= 0 || st.Free > st.Total || st.Dir != r.Dir() {
+		t.Errorf("Storage = %+v, %v", st, err)
+	}
+}
