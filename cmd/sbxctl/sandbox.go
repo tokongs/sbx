@@ -213,6 +213,8 @@ func launch(ctx context.Context, c *api.Client, args []string) error {
 		return err
 	}
 
+	network = withUserAllow(network, rootfs, user.Allow)
+
 	sb, err := c.Launch(ctx, api.LaunchRequest{
 		KernelID:  kernel.ID,
 		RootfsID:  rootfs.ID,
@@ -251,6 +253,29 @@ func launch(ctx context.Context, c *api.Client, args []string) error {
 	fmt.Println(sandboxRef(sb))
 
 	return nil
+}
+
+// withUserAllow adds the user's own allowlist entries to a sandbox's network access: the launch's, or the image's
+// default when the launch doesn't set one. A sandbox that would get no network stays without.
+func withUserAllow(network *api.Network, rootfs api.Image, extra []string) *api.Network {
+	base := rootfs.NetworkAllow
+	if network != nil {
+		base = network.Allow
+	}
+
+	if len(extra) == 0 || len(base) == 0 {
+		return network
+	}
+
+	allow := slices.Clone(base)
+
+	for _, e := range extra {
+		if !slices.Contains(allow, e) {
+			allow = append(allow, e)
+		}
+	}
+
+	return &api.Network{Allow: allow}
 }
 
 // launchConfig loads the config file launch uses: the given one, or else the project's, if any.

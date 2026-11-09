@@ -180,8 +180,12 @@ to a project's:
 
 ```toml
 dotfiles = ["~/.config/nvim", "~/.zshrc", "~/.oh-my-zsh"]
+allow = ["api.mason-registry.dev"]
 shell = "zsh"
 ```
+
+`allow` adds hosts to every sandbox's network allowlist, for what your dotfiles download, such as editor plugins.
+They are only added to sandboxes that already have network access, so a sandbox meant to be offline stays offline.
 
 `shell` is the shell `sbxctl shell` starts, by name or path, when the sandbox has it installed. Otherwise, and by
 default, it's the image user's login shell, so put the shell in your images and its config in `dotfiles`.

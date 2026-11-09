@@ -5,6 +5,8 @@ import (
 	"path/filepath"
 	"slices"
 	"testing"
+
+	"github.com/tokongs/sbx/internal/api"
 )
 
 func TestConfig(t *testing.T) {
@@ -119,5 +121,32 @@ func TestConfigBuildOptions(t *testing.T) {
 
 	if _, err := (config{path: path, Image: "x"}).buildOptions(); err == nil {
 		t.Error("buildOptions without build succeeded")
+	}
+}
+
+func TestWithUserAllow(t *testing.T) {
+	img := api.Image{NetworkAllow: []string{"github.com"}}
+	extra := []string{"api.mason-registry.dev", "github.com"}
+
+	// Added to the image's default, without duplicates.
+	if got := withUserAllow(nil, img, extra); got == nil ||
+		!slices.Equal(got.Allow, []string{"github.com", "api.mason-registry.dev"}) {
+		t.Errorf("with the image's default: %+v", got)
+	}
+
+	// Added to the launch's own list.
+	launch := &api.Network{Allow: []string{"proxy.golang.org"}}
+	if got := withUserAllow(launch, img, extra); !slices.Equal(got.Allow,
+		[]string{"proxy.golang.org", "api.mason-registry.dev", "github.com"}) {
+		t.Errorf("with the launch's list: %+v", got)
+	}
+
+	// A sandbox without network stays without, whether the launch or the image says so.
+	if got := withUserAllow(&api.Network{Allow: []string{}}, img, extra); len(got.Allow) != 0 {
+		t.Errorf("-no-network gained %q", got.Allow)
+	}
+
+	if got := withUserAllow(nil, api.Image{}, extra); got != nil {
+		t.Errorf("an offline image gained %+v", got)
 	}
 }

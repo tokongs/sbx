@@ -23,6 +23,10 @@ type userConfig struct {
 	// runs in the sandbox, so don't list credentials.
 	Dotfiles []string `toml:"dotfiles"`
 
+	// Allow adds hosts to every sandbox's network allowlist, such as those an editor's plugins download from. They
+	// are only added to sandboxes that have network access already, so a sandbox meant to be offline stays offline.
+	Allow []string `toml:"allow"`
+
 	// Shell is the shell `sbxctl shell` starts, such as "zsh" or "/usr/bin/fish", if the sandbox has it. Otherwise,
 	// and by default, it's the image user's login shell.
 	Shell string `toml:"shell"`
