@@ -122,6 +122,10 @@ func TestErrorsMapToSentinels(t *testing.T) {
 		{"stop unknown sandbox", func() error {
 			return c.Stop(ctx, "nope")
 		}, api.ErrNotFound},
+		{"set network of unknown sandbox", func() error {
+			_, err := c.SetNetwork(ctx, "nope", api.Network{Allow: []string{"github.com"}})
+			return err
+		}, api.ErrNotFound},
 	}
 
 	for _, tt := range tests {

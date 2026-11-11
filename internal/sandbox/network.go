@@ -5,6 +5,7 @@ import (
 	"net"
 	"os"
 	"path/filepath"
+	"strings"
 
 	"github.com/firecracker-microvm/firecracker-go-sdk"
 	"github.com/tokongs/sbx/internal/api"
@@ -68,6 +69,75 @@ func (s *Manager) reattachNetwork(sb *api.Sandbox) error {
 	_, err = s.attachNetwork(sb.ID, sb.Interface, policy)
 
 	return err
+}
+
+// SetNetwork changes a sandbox's network allowlist. A running sandbox gets the new one at once, without
+// restarting: names it adds resolve straight away, and names it removes stop resolving. Connections that are already
+// open keep working. A stopped sandbox gets it when it starts.
+//
+// A sandbox that was started without network access has no network device, which only booting adds, so it must be
+// stopped to give it some.
+func (s *Manager) SetNetwork(ref string, n api.Network) (api.Sandbox, error) {
+	sb, err := s.acquire(ref)
+	if err != nil {
+		return api.Sandbox{}, err
+	}
+	defer s.release(sb.ID)
+
+	n, policy, err := resolveNetwork(&n, api.Image{})
+	if err != nil {
+		return api.Sandbox{}, err
+	}
+
+	s.mu.Lock()
+	running := sb.State == api.SandboxRunning
+	hasDevice := sb.Interface != nil
+	old := sb.Network.Allow
+	s.mu.Unlock()
+
+	if running && !hasDevice && !policy.Empty() {
+		return api.Sandbox{}, api.Invalidf("sandbox %s was started without network access, so it has no network "+
+			"device; stop it, change its network access and start it again", sb.ID)
+	}
+
+	if running && hasDevice {
+		if s.network == nil {
+			return api.Sandbox{}, api.Invalidf("sandbox networking is unavailable on this host: %v", s.networkErr)
+		}
+
+		if err := s.network.SetPolicy(sb.ID, policy, revokes(old, n.Allow)); err != nil {
+			return api.Sandbox{}, err
+		}
+	}
+
+	s.mu.Lock()
+	sb.Network = n
+	rec := *sb
+	s.mu.Unlock()
+
+	if err := s.saveRecord(rec); err != nil {
+		return api.Sandbox{}, fmt.Errorf("save sandbox record: %w", err)
+	}
+
+	return rec, nil
+}
+
+// revokes reports whether changing an allowlist from old to allow removes any of its entries.
+func revokes(old, allow []string) bool {
+	normalize := func(e string) string { return strings.ToLower(strings.TrimSpace(e)) }
+
+	kept := map[string]bool{}
+	for _, e := range allow {
+		kept[normalize(e)] = true
+	}
+
+	for _, e := range old {
+		if e := normalize(e); e != "" && !kept[e] {
+			return true
+		}
+	}
+
+	return false
 }
 
 func (s *Manager) detachNetwork(sb *api.Sandbox) {

@@ -134,6 +134,50 @@ func TestIntegration(t *testing.T) {
 		}
 	})
 
+	t.Run("change policy", func(t *testing.T) {
+		attach("example.com")
+		defer m.Detach(id)
+
+		if code, ok := guestCurl("https://example.com"); !ok {
+			t.Fatalf("allowed name: %s", code)
+		}
+
+		exampleComIP := strings.Fields(run(t, "getent", "ahostsv4", "example.com"))[0]
+
+		// Adding a name makes it resolvable and reachable at once, and keeps what was allowed before.
+		wider, _ := ParsePolicy([]string{"example.com", "example.org"})
+		if err := m.SetPolicy(id, wider, false); err != nil {
+			t.Fatal(err)
+		}
+
+		if out, ok := guestCurl("https://example.org"); !ok {
+			t.Errorf("added name: %s", out)
+		}
+
+		if out, ok := guestCurl("https://example.com", "--resolve", "example.com:443:"+exampleComIP); !ok {
+			t.Errorf("address handed out before the change: %s", out)
+		}
+
+		// Removing a name stops it resolving, and closes the addresses it opened.
+		narrower, _ := ParsePolicy([]string{"example.org"})
+		if err := m.SetPolicy(id, narrower, true); err != nil {
+			t.Fatal(err)
+		}
+
+		if out, ok := guestCurl("https://example.com"); ok || !strings.Contains(out, "resolve") {
+			t.Errorf("removed name resolved: %s", out)
+		}
+
+		if out, ok := guestCurl("https://example.com", "--resolve", "example.com:443:"+exampleComIP,
+			"--max-time", "4"); ok {
+			t.Errorf("address of a removed name was reachable: %s", out)
+		}
+
+		if out, ok := guestCurl("https://example.org"); !ok {
+			t.Errorf("name kept in the policy: %s", out)
+		}
+	})
+
 	t.Run("everything", func(t *testing.T) {
 		attach("*")
 		defer m.Detach(id)

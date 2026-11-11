@@ -42,6 +42,7 @@ var commands = []command{
 	{"exec", "run a command in a sandbox"},
 	{"dotfiles", "copy your dotfiles into a sandbox again"},
 	{"logs", "print a sandbox's console log"},
+	{"allow", "change a sandbox's network allowlist"},
 	{"completion", "print a shell completion script"},
 }
 
@@ -120,6 +121,18 @@ func completions(ctx context.Context, c *api.Client, words []string) []candidate
 			return []candidate{{"-dir", "working directory"}}
 		case 1:
 			return sandboxCandidates(ctx, c, onlyRunning)
+		}
+
+		return nil
+	case "allow":
+		switch argPosition(words[1:], "-sandbox") {
+		case -1:
+			return []candidate{
+				{"-rm", "remove the entries instead of adding them"},
+				{"-sandbox", "the sandbox, if not the one of the nearest " + configName},
+			}
+		case 0:
+			return sandboxCandidates(ctx, c, allSandboxes)
 		}
 
 		return nil

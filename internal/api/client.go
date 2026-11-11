@@ -151,6 +151,16 @@ func (c *Client) Start(ctx context.Context, id string) (Sandbox, error) {
 	return out, err
 }
 
+// SetNetwork replaces a sandbox's network allowlist. A running sandbox gets it at once, without restarting; a stopped
+// one when it starts. A sandbox started without network access has no network device, so it must be stopped to give
+// it some.
+func (c *Client) SetNetwork(ctx context.Context, id string, n Network) (Sandbox, error) {
+	var out Sandbox
+	err := c.doJSON(ctx, http.MethodPut, "/v1/sandboxes/"+url.PathEscape(id)+"/network", n, &out)
+
+	return out, err
+}
+
 // Destroy stops a sandbox if it is running and deletes it with its disk.
 func (c *Client) Destroy(ctx context.Context, id string) error {
 	return c.do(ctx, http.MethodDelete, "/v1/sandboxes/"+url.PathEscape(id), nil, nil, nil)

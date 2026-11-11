@@ -245,6 +245,28 @@ func (m *Manager) setUp(a *attachment, policy Policy, logFile io.Writer) error {
 	return a.dns.serve(a.hostIP)
 }
 
+// SetPolicy changes an attached sandbox's policy without interrupting it: its resolver answers with the new one, and
+// its firewall chain is rebuilt for it. Addresses its resolver already handed out stay reachable, unless revoke is
+// set because the new policy allows less: then the sandbox has to look names up again before opening new
+// connections. Connections that are already open are never cut.
+func (m *Manager) SetPolicy(id string, policy Policy, revoke bool) error {
+	m.mu.Lock()
+	a := m.vms[id]
+	m.mu.Unlock()
+
+	if a == nil {
+		return fmt.Errorf("sandbox %s is not attached to the network", id)
+	}
+
+	return a.dns.setPolicy(policy, func() error {
+		if err := nft(replaceRules(a.iface.Tap, policy, revoke)); err != nil {
+			return fmt.Errorf("update firewall rules: %w", err)
+		}
+
+		return nil
+	})
+}
+
 // Detach disconnects a sandbox and removes its tap device and firewall rules.
 func (m *Manager) Detach(id string) {
 	m.mu.Lock()

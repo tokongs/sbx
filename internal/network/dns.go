@@ -16,7 +16,11 @@ import (
 // lets the sandbox connect to the addresses it hands out. Sandboxes can't use other DNS servers, so these are the
 // only names they can reach.
 type resolver struct {
-	policy  Policy
+	// policyMu guards policy. Answering a query holds it for reading, so changing the policy waits for answers in
+	// flight, and no answer under the old policy opens the firewall after the change.
+	policyMu sync.RWMutex
+	policy   Policy
+
 	guestIP netip.Addr
 	// sandboxes is the range sandbox addresses come from, which no answer may open.
 	sandboxes netip.Prefix
@@ -57,6 +61,21 @@ func (r *resolver) serve(addr netip.Addr) error {
 	return nil
 }
 
+// setPolicy changes the policy once answers in flight are done, after running apply, which updates the firewall to
+// match. If apply fails, the policy is unchanged.
+func (r *resolver) setPolicy(p Policy, apply func() error) error {
+	r.policyMu.Lock()
+	defer r.policyMu.Unlock()
+
+	if err := apply(); err != nil {
+		return err
+	}
+
+	r.policy = p
+
+	return nil
+}
+
 func (r *resolver) close() {
 	for _, s := range r.servers {
 		s.Shutdown()
@@ -76,6 +95,9 @@ func (r *resolver) answer(from net.Addr, q *dns.Msg) *dns.Msg {
 	if src, ok := addrOf(from); !ok || src != r.guestIP {
 		return rcode(q, dns.RcodeRefused)
 	}
+
+	r.policyMu.RLock()
+	defer r.policyMu.RUnlock()
 
 	question := q.Question[0]
 	name := strings.TrimSuffix(strings.ToLower(question.Name), ".")

@@ -50,6 +50,9 @@ Sandboxes (referred to by ID or name; commands default to the sandbox of the nea
                                        into a sandbox again; new sandboxes get them at launch
   logs [-network] <sandbox>            print a sandbox's console log, or with -network
                                        the names its DNS resolver allowed and refused
+  allow [-rm] [-sandbox s] [<entry>...]
+                                       list a sandbox's network allowlist, or add entries to it
+                                       (or with -rm, remove them) without restarting it
 
 Git:
   Sandboxes created with -repo get a remote named sbx-<sandbox> in the host repository, with
@@ -175,6 +178,8 @@ func run(ctx context.Context, c *api.Client, cmd string, args []string) error {
 		return nil
 	case "logs":
 		return logs(ctx, c, args)
+	case "allow":
+		return allowCmd(ctx, c, args)
 	case "shell":
 		args, err := sandboxArgs(args)
 		if err != nil {

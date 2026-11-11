@@ -94,22 +94,46 @@ func vmRules(tap string, hostIP netip.Addr, p Policy) string {
 
 	fmt.Fprintf(&b, "add chain %s %s\n", table, chain)
 	fmt.Fprintf(&b, "add set %s %s { type ipv4_addr . inet_proto . inet_service; }\n", table, set)
-	fmt.Fprintf(&b, "add rule %s %s ip daddr . meta l4proto . th dport @%s accept\n", table, chain, set)
-
-	for _, r := range p.Prefixes() {
-		fmt.Fprintf(&b, "add rule %s %s ip daddr %s meta l4proto { tcp, udp } th dport { %s } accept\n",
-			table, chain, r.Prefix, joinPorts(r.Ports))
-	}
-
-	if p.All() {
-		fmt.Fprintf(&b, "add rule %s %s ip daddr != @private4 accept\n", table, chain)
-	}
-
-	fmt.Fprintf(&b, "add rule %s %s counter drop\n", table, chain)
+	writeChainRules(&b, tap, p)
 	fmt.Fprintf(&b, "add element %s vms { \"%s\" : jump %s }\n", table, tap, chain)
 	fmt.Fprintf(&b, "add element %s resolvers { \"%s\" . %s }\n", table, tap, hostIP)
 
 	return b.String()
+}
+
+// replaceRules returns the script that replaces the rules in a sandbox's chain with ones for a new policy, as one
+// transaction. With revoke, it also empties the set of addresses the resolver handed out, so names the new policy
+// no longer allows stop working once their open connections end; the sandbox has to look names up again first.
+func replaceRules(tap string, p Policy, revoke bool) string {
+	var b strings.Builder
+
+	fmt.Fprintf(&b, "flush chain %s %s\n", table, vmChain(tap))
+
+	if revoke {
+		fmt.Fprintf(&b, "flush set %s %s\n", table, vmSet(tap))
+	}
+
+	writeChainRules(&b, tap, p)
+
+	return b.String()
+}
+
+// writeChainRules writes the rules of a sandbox's chain, ending with a drop after every accept.
+func writeChainRules(b *strings.Builder, tap string, p Policy) {
+	chain := vmChain(tap)
+
+	fmt.Fprintf(b, "add rule %s %s ip daddr . meta l4proto . th dport @%s accept\n", table, chain, vmSet(tap))
+
+	for _, r := range p.Prefixes() {
+		fmt.Fprintf(b, "add rule %s %s ip daddr %s meta l4proto { tcp, udp } th dport { %s } accept\n",
+			table, chain, r.Prefix, joinPorts(r.Ports))
+	}
+
+	if p.All() {
+		fmt.Fprintf(b, "add rule %s %s ip daddr != @private4 accept\n", table, chain)
+	}
+
+	fmt.Fprintf(b, "add rule %s %s counter drop\n", table, chain)
 }
 
 // removeVMRules removes a sandbox's chain and everything pointing at it.

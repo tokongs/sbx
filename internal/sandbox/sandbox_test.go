@@ -8,6 +8,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -370,5 +371,77 @@ func TestDiskUsageAndStorage(t *testing.T) {
 	st, err := s.Storage()
 	if err != nil || st.Total <= 0 || st.Free <= 0 || st.Free > st.Total || st.Dir != r.Dir() {
 		t.Errorf("Storage = %+v, %v", st, err)
+	}
+}
+
+func TestSetNetwork(t *testing.T) {
+	r, err := registry.New(registry.Config{Dir: t.TempDir()})
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	stopped := &api.Sandbox{ID: "vm-stopped", Name: "stopped", State: api.SandboxStopped,
+		Network: api.Network{Allow: []string{"github.com"}}}
+	offline := &api.Sandbox{ID: "vm-offline", State: api.SandboxRunning, Network: api.Network{Allow: []string{}}}
+	s := &Manager{registry: r, sandboxes: []*api.Sandbox{stopped, offline}, busy: map[string]bool{},
+		networkErr: errors.New("networking is disabled in tests")}
+
+	for _, sb := range s.sandboxes {
+		if err := os.MkdirAll(s.sandboxDir(sb.ID), 0o755); err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	// A stopped sandbox keeps its new allowlist for when it starts, also across sbxd restarts.
+	got, err := s.SetNetwork("stopped", api.Network{Allow: []string{"github.com", "nodejs.org"}})
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	want := []string{"github.com", "nodejs.org"}
+	if !slices.Equal(got.Network.Allow, want) {
+		t.Errorf("SetNetwork() returned allow %v, want %v", got.Network.Allow, want)
+	}
+
+	recovered := New(r, nil, errors.New("networking is disabled in tests"))
+	if sb, err := recovered.Get("stopped"); err != nil || !slices.Equal(sb.Network.Allow, want) {
+		t.Errorf("after recover: allow %v (%v), want %v", sb.Network.Allow, err, want)
+	}
+
+	if _, err := s.SetNetwork("stopped", api.Network{Allow: []string{"not a host"}}); !errors.Is(err, api.ErrInvalid) {
+		t.Errorf("invalid entry: err = %v, want ErrInvalid", err)
+	}
+
+	// Only booting adds a network device.
+	if _, err := s.SetNetwork("vm-offline", api.Network{Allow: []string{"github.com"}}); !errors.Is(err,
+		api.ErrInvalid) {
+		t.Errorf("running sandbox without a network device: err = %v, want ErrInvalid", err)
+	}
+
+	if len(offline.Network.Allow) != 0 {
+		t.Errorf("rejected change was applied: allow %v", offline.Network.Allow)
+	}
+
+	if _, err := s.SetNetwork("nope", api.Network{}); !errors.Is(err, api.ErrNotFound) {
+		t.Errorf("unknown sandbox: err = %v, want ErrNotFound", err)
+	}
+}
+
+func TestRevokes(t *testing.T) {
+	tests := []struct {
+		old, allow []string
+		want       bool
+	}{
+		{[]string{"github.com"}, []string{"github.com", "nodejs.org"}, false},
+		{[]string{"github.com", "nodejs.org"}, []string{"github.com"}, true},
+		{[]string{"GitHub.com "}, []string{"github.com"}, false},
+		{nil, []string{"github.com"}, false},
+		{[]string{"*"}, []string{"github.com"}, true},
+	}
+
+	for _, tt := range tests {
+		if got := revokes(tt.old, tt.allow); got != tt.want {
+			t.Errorf("revokes(%v, %v) = %v, want %v", tt.old, tt.allow, got, tt.want)
+		}
 	}
 }

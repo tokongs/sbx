@@ -1,6 +1,7 @@
 package network
 
 import (
+	"errors"
 	"net"
 	"net/netip"
 	"slices"
@@ -98,6 +99,35 @@ func TestVMRules(t *testing.T) {
 
 	if last := rules[len(rules)-1]; !strings.HasSuffix(last, "counter drop") {
 		t.Errorf("last rule = %q, want a drop", last)
+	}
+}
+
+func TestReplaceRules(t *testing.T) {
+	p, _ := ParsePolicy([]string{"github.com", "203.0.113.0/24:5432"})
+
+	script := replaceRules("sbx0123456789ab", p, false)
+
+	lines := strings.Split(strings.TrimSpace(script), "\n")
+	want := []string{
+		"flush chain inet sbx vm-sbx0123456789ab",
+		"add rule inet sbx vm-sbx0123456789ab ip daddr . meta l4proto . th dport @vm-sbx0123456789ab-dns accept",
+		"add rule inet sbx vm-sbx0123456789ab ip daddr 203.0.113.0/24 meta l4proto { tcp, udp } th dport { 5432 } " +
+			"accept",
+		"add rule inet sbx vm-sbx0123456789ab counter drop",
+	}
+
+	if !slices.Equal(lines, want) {
+		t.Errorf("replaceRules() =\n%s\nwant\n%s", script, strings.Join(want, "\n"))
+	}
+
+	// Adding to a policy keeps the addresses the resolver handed out; revoking empties the set.
+	if strings.Contains(script, "flush set") {
+		t.Errorf("replaceRules() without revoke empties the set:\n%s", script)
+	}
+
+	if revoked := replaceRules("sbx0123456789ab", p, true); !strings.Contains(revoked,
+		"flush set inet sbx vm-sbx0123456789ab-dns\n") {
+		t.Errorf("replaceRules() with revoke doesn't empty the set:\n%s", revoked)
 	}
 }
 
@@ -258,6 +288,24 @@ func TestResolver(t *testing.T) {
 	other := &net.UDPAddr{IP: net.ParseIP("10.234.0.6"), Port: 40000}
 	if resp := r.answer(other, new(dns.Msg).SetQuestion("github.com.", dns.TypeA)); resp.Rcode != dns.RcodeRefused {
 		t.Errorf("query from another address: rcode %d, want REFUSED", resp.Rcode)
+	}
+
+	// A policy change that the firewall couldn't apply leaves the resolver answering under the old one.
+	wider, _ := ParsePolicy([]string{"example.com"})
+	if err := r.setPolicy(wider, func() error { return errors.New("nft failed") }); err == nil {
+		t.Error("setPolicy() succeeded although applying it failed")
+	}
+
+	if resp := query("example.com", dns.TypeA); resp.Rcode != dns.RcodeRefused {
+		t.Errorf("name of a policy that failed to apply: rcode %d, want REFUSED", resp.Rcode)
+	}
+
+	if err := r.setPolicy(wider, func() error { return nil }); err != nil {
+		t.Fatal(err)
+	}
+
+	if resp := query("example.com", dns.TypeA); resp.Rcode != dns.RcodeSuccess || len(resp.Answer) != 1 {
+		t.Errorf("name added to the policy: %v", resp)
 	}
 }
 

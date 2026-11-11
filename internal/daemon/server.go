@@ -51,6 +51,7 @@ func NewServer(reg *registry.Registry, mgr *sandbox.Manager, events *Broker) *Se
 	s.mux.HandleFunc("GET /v1/sandboxes/{id}/exec", s.exec)
 	s.mux.HandleFunc("GET /v1/sandboxes/{id}/console", s.logHandler(s.sandboxes.Console))
 	s.mux.HandleFunc("GET /v1/sandboxes/{id}/network", s.logHandler(s.sandboxes.NetworkLog))
+	s.mux.HandleFunc("PUT /v1/sandboxes/{id}/network", s.setNetwork)
 	s.mux.HandleFunc("GET /v1/storage", s.storage)
 	s.mux.HandleFunc("GET /v1/events", s.streamEvents)
 
@@ -208,6 +209,22 @@ func (s *Server) stop(w http.ResponseWriter, r *http.Request) {
 
 func (s *Server) start(w http.ResponseWriter, r *http.Request) {
 	sb, err := s.sandboxes.Start(r.PathValue("id"))
+	if err != nil {
+		writeError(w, err)
+		return
+	}
+
+	writeJSON(w, http.StatusOK, sb)
+}
+
+// setNetwork replaces a sandbox's network allowlist with the api.Network in the request body.
+func (s *Server) setNetwork(w http.ResponseWriter, r *http.Request) {
+	var n api.Network
+	if !readJSON(w, r, &n) {
+		return
+	}
+
+	sb, err := s.sandboxes.SetNetwork(r.PathValue("id"), n)
 	if err != nil {
 		writeError(w, err)
 		return

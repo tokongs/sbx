@@ -180,9 +180,10 @@ sbxctl uses the nearest `sbx.toml` in the current directory or its parents, as G
 
 Unknown settings are reported as warnings and ignored, so a file written for a newer sbxctl still works. Flags override
 settings (`sbxctl launch -memory 16384`), and `-config` reads another file. `shell`, `exec`, `start`, `stop`, `destroy`,
-`logs` and `dotfiles` act on the project's sandbox when given none. Without a file, everything can be given as flags:
-`sbxctl launch -name myproj -repo ~/src/myproj -cpus 4 -allow ... go-dev`. A sandbox's name, resources and network
-access are fixed when it is created; to change them, destroy it and launch again.
+`logs`, `dotfiles` and `allow` act on the project's sandbox when given none. Without a file, everything can be given as flags:
+`sbxctl launch -name myproj -repo ~/src/myproj -cpus 4 -allow ... go-dev`. A sandbox's name and resources are fixed
+when it is created; to change them, destroy it and launch again. Its network access can change while it runs, with
+`sbxctl allow` (see [Networking](#networking)).
 
 **Your own settings.** `~/.config/sbx/config.toml` holds settings that apply to every sandbox you launch, as opposed
 to a project's:
@@ -330,6 +331,20 @@ Allowlist entries:
 Ports apply to TCP and UDP. Set the list per launch with `sbxctl launch -allow "github.com,*.golang.org" ...`, turn
 networking off with `sbxctl launch -no-network ...`, or edit it in the app's launch form.
 
+Change a sandbox's list without restarting it with `sbxctl allow`:
+
+```
+sbxctl allow                       # list the project's sandbox's entries
+sbxctl allow nodejs.org            # add entries; they resolve at once
+sbxctl allow -rm nodejs.org        # remove entries
+sbxctl allow -sandbox other ...    # another sandbox than the nearest sbx.toml's
+```
+
+Removing an entry doesn't cut connections that are already open, but new ones need the name looked up again, which
+fails for removed names. A stopped sandbox gets its new list when it starts. A sandbox started with no network
+access has no network device, which only booting adds: stop it, add entries and start it again. `allow` changes only
+the sandbox, not `sbx.toml`; add entries there too to keep them for new sandboxes.
+
 How names are enforced: the firewall only knows addresses, so the sandbox's resolver opens it. When it answers a
 query for an allowed name, it first adds the addresses in the answer to that sandbox's nftables set, on the ports
 the name allows, and only then replies. Sandboxes can't use any other DNS server, so connecting to an address the
@@ -340,7 +355,8 @@ Some limits of this design, which are common to DNS-based allowlists:
 
 - Allowing a name allows its addresses, so other sites served from the same addresses, as is common behind CDNs,
   are reachable too.
-- Addresses stay allowed for the sandbox's lifetime once looked up. When sbxd restarts, running sandboxes keep their
+- Addresses stay allowed for the sandbox's lifetime once looked up, unless `sbxctl allow -rm` removes an entry,
+  which closes every address looked up so far. When sbxd restarts, running sandboxes keep their
   open connections, but have to look names up again before making new ones.
 
 Never reachable, whatever the allowlist: the host itself (except its DNS resolver), other sandboxes (the whole
@@ -372,7 +388,8 @@ fetched, so fetch first.
 - **Stopping a guest without sbx-init takes 30 seconds.** sbxd asks sbx-init to shut down over vsock. Other guests,
   such as images that boot systemd, would need Ctrl-Alt-Del, which the guest kernel has no keyboard driver to
   receive, so they are killed after 30 seconds, which can lose recent writes.
-- **Name, resources and network access are fixed at creation.** Destroy and launch again to change them.
+- **Name and resources are fixed at creation.** Destroy and launch again to change them. Network access can change
+  while a sandbox runs (`sbxctl allow`), except that one started without any has to be stopped first.
 - **Space is only reclaimed by destroying.** See [Disk space](#disk-space).
 - **DNS allowlists are coarse.** Allowing a name allows its addresses, which CDNs share with other sites.
 - **Images are x86_64 only**, and every image is converted to ext4 with 2 GiB of free space before a sandbox grows it.
