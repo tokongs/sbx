@@ -266,8 +266,9 @@ sbxctl shell <sandbox>
 
 `sbxctl build` runs `docker build` with your Docker, then streams the container's filesystem to sbxd, which packs it
 into an ext4 image with 2 GiB of free space. sbxd adds `sbx-init`, a small static init program, as the guest's PID 1.
-It mounts the kernel filesystems, reaps processes, runs start scripts and serves shells and commands over vsock, so
-images need neither systemd nor anything else from sbx.
+It mounts the kernel filesystems, creates the `/dev/fd` and `/dev/std{in,out,err}` links that systemd or a container
+runtime would, reaps processes, runs start scripts and serves shells and commands over vsock, so images need neither
+systemd nor anything else from sbx.
 
 What an image needs depends on what you use it for:
 

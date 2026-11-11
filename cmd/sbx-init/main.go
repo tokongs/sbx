@@ -132,6 +132,10 @@ func setup() error {
 		return err
 	}
 
+	if err := devLinks("/dev"); err != nil {
+		return err
+	}
+
 	// Container runtimes such as Docker need the unified cgroup hierarchy. Without it everything else still works.
 	if err := unix.Mount("cgroup2", "/sys/fs/cgroup", "cgroup2", unix.MS_NOSUID|unix.MS_NODEV|unix.MS_NOEXEC,
 		"nsdelegate"); err != nil && !errors.Is(err, unix.EBUSY) {
@@ -212,4 +216,30 @@ func waitForShutdown(requested <-chan struct{}) {
 	if err := unix.Reboot(unix.LINUX_REBOOT_CMD_RESTART); err != nil {
 		log.Fatalf("reboot: %v", err)
 	}
+}
+
+// devLinks creates the links into /proc that programs expect in dev, which devtmpfs leaves out and systemd, udev and
+// container runtimes create elsewhere: /dev/fd, which bash's process substitution and many scripts use, and
+// /dev/stdin, /dev/stdout and /dev/stderr. It replaces whatever is there already.
+func devLinks(dev string) error {
+	links := []struct{ name, target string }{
+		{"fd", "/proc/self/fd"},
+		{"stdin", "/proc/self/fd/0"},
+		{"stdout", "/proc/self/fd/1"},
+		{"stderr", "/proc/self/fd/2"},
+	}
+
+	for _, l := range links {
+		path := dev + "/" + l.name
+
+		if err := os.Remove(path); err != nil && !errors.Is(err, os.ErrNotExist) {
+			return err
+		}
+
+		if err := os.Symlink(l.target, path); err != nil {
+			return err
+		}
+	}
+
+	return nil
 }
