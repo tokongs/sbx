@@ -49,6 +49,8 @@ tasks:
         {{.BIN_DIR}}/sbxctl completion bash |
         sudo install -Dm644 /dev/stdin /usr/local/share/bash-completion/completions/sbxctl
       - sudo install -Dm644 cmd/sbxd/sbxd.service /etc/systemd/system/sbxd.service
+      # Each user who offers sandboxes MCP servers enables it: systemctl --user enable --now sbx-mcp
+      - sudo install -Dm644 cmd/sbxctl/sbx-mcp.service /etc/systemd/user/sbx-mcp.service
       - sudo install -Dm644 cmd/sbxd/sbx.sysusers /etc/sysusers.d/sbx.conf
       - sudo systemd-sysusers
       - sudo systemctl daemon-reload

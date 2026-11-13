@@ -177,6 +177,7 @@ sbxctl uses the nearest `sbx.toml` in the current directory or its parents, as G
 | `dir` | `~/<repository name>` | Where the repository goes in the sandbox. |
 | `remotes` | none | Git remotes to add to the sandbox's copy, e.g. `{ origin = "https://github.com/me/proj.git" }`, so it can fetch upstream itself. Give it a read-only token, never one that can push. |
 | `allow` | the image's `sbx.network.allow` label | The network allowlist (see [Networking](#networking)). `[]` means no network at all. |
+| `mcp` | none | MCP servers from your own config that the sandbox may use (see [MCP servers](#mcp-servers)). |
 
 Unknown settings are reported as warnings and ignored, so a file written for a newer sbxctl still works. Flags override
 settings (`sbxctl launch -memory 16384`), and `-config` reads another file. `shell`, `exec`, `start`, `stop`, `destroy`,
@@ -263,9 +264,10 @@ sandboxes no longer need, such as those of a destroy that was cut short.
 | Network | Only what its allowlist permits. Never the host (except its DNS resolver), other sandboxes, link-local addresses such as cloud metadata, or private ranges a name resolves to. |
 | The host repository | Nothing. Its commits reach the host only when you `git fetch`, into `refs/remotes/sbx-<name>/*`. |
 | Root in the guest | Allowed, if the image grants it (the examples give `dev` passwordless sudo). The VM is the boundary, so root in the guest changes nothing above. |
+| Host services | Only the MCP servers you offer it, which run on the host as you (see [MCP servers](#mcp-servers)). It can use what their tools do, but not the credentials they hold. |
 
 Things that do cross the boundary, by design: what the guest writes to its console and network logs, the commits you
-fetch, and the output of `sbxctl exec`. Review fetched commits as you would a pull request from someone you don't
+fetch, the output of `sbxctl exec`, and requests to the MCP servers you offer it. Review fetched commits as you would a pull request from someone you don't
 know, including changes to build scripts, CI configuration and Git hooks you might run on the host.
 
 ## Environments from Dockerfiles
@@ -294,6 +296,7 @@ What an image needs depends on what you use it for:
 | Dotfiles | `sh` and `tar`. |
 | Network access | Nothing in the image. The kernel configures the interface at boot, and sbx-init points `/etc/resolv.conf` at the sandbox's resolver. Images get no IPv6. |
 | Services at boot | Executables in `/etc/sbx/start.d/`; see below. |
+| MCP servers from the host | An sbx-init from a version of sbx with MCP support; rebuild older images. |
 | Docker inside the sandbox | Docker's daemon and client, a start script for `dockerd`, and the user in the `docker` group; see below. |
 
 Images contain the `sbx-init` that was installed when they were built. After upgrading sbx, rebuild them to get
@@ -384,6 +387,44 @@ removes private addresses from answers unless such an entry covers them. `*` doe
 `sbxctl logs -network <sandbox>`, and the Network tab in the app's logs panel, show which names a sandbox looked up
 and what was allowed or refused.
 
+## MCP servers
+
+A sandbox can use MCP servers that run on the host, such as GitHub's, so coding agents in it get their tools without
+the credentials behind them entering the sandbox. The servers run as you, through `sbxctl mcp serve`; sbxd only
+connects the sandbox to them over vsock, so they work without network access too.
+
+Define servers in your own `~/.config/sbx/config.toml`. Only your config says what runs on your host; a project's
+`sbx.toml` can only choose among the servers you defined:
+
+```toml
+# GitHub's MCP server with only its read-only tools, logged in as you through the GitHub CLI. Commands run with the
+# service's environment, which is small: use absolute paths.
+[mcp.github]
+command = ["sh", "-c", "GITHUB_PERSONAL_ACCESS_TOKEN=$(/usr/bin/gh auth token) exec /usr/local/bin/github-mcp-server stdio --read-only --toolsets repos,issues,pull_requests,actions"]
+```
+
+Start the service, which `install:daemon` installs as a systemd user unit, once:
+
+```
+systemctl --user enable --now sbx-mcp
+journalctl --user -u sbx-mcp -f     # which sandbox started which server, and the servers' own logs
+```
+
+Then offer servers to a sandbox when launching it, with `mcp = ["github"]` in `sbx.toml` or `sbxctl launch -mcp
+github`. `launch` registers them with Claude Code and Codex in the sandbox, if they are installed, as stdio servers
+that run `/sbin/sbx-init mcp <name>`, and lists them in `~/.sbx/sandbox.md`. Each agent session gets its own server
+process on the host, which is stopped when the session ends.
+
+What this does and doesn't protect:
+
+- The credentials stay on the host, and the sandbox can only use the tools a server offers. How far that limits it
+  is up to the server: `--read-only` above leaves out GitHub's write tools, but the token behind them can write, so
+  check what a server offers before you rely on it, and pin its version.
+- A sandbox can only reach the servers it was offered when launched, and only yours: sbxd checks that the service it
+  connects to runs as the user who launched the sandbox.
+- What the tools return, such as issue and pull request text, is untrusted input to the agent, and anything it
+  reads through them can leave the sandbox the same ways as anything else it reads.
+
 ## Upgrading
 
 After pulling a new version of sbx:
@@ -403,13 +444,13 @@ fetched, so fetch first.
 - **Stopping a guest without sbx-init takes 30 seconds.** sbxd asks sbx-init to shut down over vsock. Other guests,
   such as images that boot systemd, would need Ctrl-Alt-Del, which the guest kernel has no keyboard driver to
   receive, so they are killed after 30 seconds, which can lose recent writes.
-- **Name and resources are fixed at creation.** Destroy and launch again to change them. Network access can change
+- **Name, resources and MCP servers are fixed at creation.** Destroy and launch again to change them. Network access can change
   while a sandbox runs (`sbxctl allow`), except that one started without any has to be stopped first.
 - **Space is only reclaimed by destroying.** See [Disk space](#disk-space).
 - **DNS allowlists are coarse.** Allowing a name allows its addresses, which CDNs share with other sites.
 - **Images are x86_64 only**, and every image is converted to ext4 with 2 GiB of free space before a sandbox grows it.
 - **The desktop app** can launch, start, stop and destroy sandboxes, but can't copy repositories or dotfiles into
-  them yet; use `sbxctl` for those.
+  them, or offer them MCP servers, yet; use `sbxctl` for those.
 
 ## Project Structure
 

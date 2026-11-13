@@ -101,6 +101,7 @@ func run(socket, group, dataDir, initBin string, netCfg network.Config) error {
 	srv := &http.Server{
 		Handler:           daemon.NewServer(reg, mgr, events),
 		ReadHeaderTimeout: 10 * time.Second,
+		ConnContext:       daemon.ConnContext,
 	}
 
 	ctx, stop := signal.NotifyContext(context.Background(), syscall.SIGINT, syscall.SIGTERM)

@@ -45,6 +45,10 @@ type config struct {
 	Allow    []string `toml:"allow"`
 	allowSet bool
 
+	// MCP names MCP servers from the user's own config that the sandbox may use. A project can only choose among
+	// them: what runs on the host is only ever up to the user.
+	MCP []string `toml:"mcp"`
+
 	// path is the file the config came from, and empty if there is none.
 	path string
 }

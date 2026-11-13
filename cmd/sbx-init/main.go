@@ -23,6 +23,11 @@ func main() {
 	log.SetFlags(0)
 	log.SetPrefix("sbx-init: ")
 
+	// Coding agents in the guest run it as a bridge to the host's MCP servers.
+	if len(os.Args) > 1 && os.Args[1] == "mcp" {
+		os.Exit(mcpMain(os.Args[2:]))
+	}
+
 	if os.Getpid() != 1 {
 		log.Fatal("must run as PID 1")
 	}

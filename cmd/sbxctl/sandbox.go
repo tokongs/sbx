@@ -86,6 +86,7 @@ func launch(ctx context.Context, c *api.Client, args []string) error {
 	disk := flags.Int("disk", 0, "root filesystem size in GiB (default 16)")
 	repo := flags.String("repo", "", "push the current branch of this local Git repository into the sandbox")
 	dir := flags.String("dir", "", "where -repo goes in the sandbox (default ~/<repository name>)")
+	mcp := flags.String("mcp", "", "comma-separated MCP servers from ~/.config/sbx/config.toml the sandbox may use")
 	flags.Usage = func() {
 		fmt.Fprintln(os.Stderr, launchUsage)
 		flags.PrintDefaults()
@@ -162,6 +163,15 @@ func launch(ctx context.Context, c *api.Client, args []string) error {
 		return errors.New("-dir needs -repo")
 	}
 
+	var mcpServers []string
+
+	switch {
+	case set["mcp"]:
+		mcpServers = splitList(*mcp)
+	case cfg.path != "":
+		mcpServers = cfg.MCP
+	}
+
 	var network *api.Network
 
 	switch {
@@ -178,6 +188,10 @@ func launch(ctx context.Context, c *api.Client, args []string) error {
 	// Check the user's config and the repository before creating anything.
 	user, err := loadUserConfig()
 	if err != nil {
+		return err
+	}
+
+	if err := checkMCPServers(user, mcpServers); err != nil {
 		return err
 	}
 
@@ -223,6 +237,7 @@ func launch(ctx context.Context, c *api.Client, args []string) error {
 		Name:      *name,
 		Network:   network,
 		Resources: api.Resources{CPUs: *cpus, MemoryMiB: *memory, DiskGiB: *disk},
+		MCP:       mcpServers,
 	})
 	if err != nil {
 		return err
@@ -248,6 +263,10 @@ func launch(ctx context.Context, c *api.Client, args []string) error {
 
 	// After the dotfiles, so they can't replace it.
 	updateSandboxInfo(ctx, c, sb)
+
+	if len(sb.MCP) > 0 {
+		registerMCP(ctx, c, sb)
+	}
 
 	if src != nil {
 		if err := seedRepo(ctx, c, sb, *src, *dir); err != nil {

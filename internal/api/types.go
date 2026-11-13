@@ -1,7 +1,11 @@
 // Package api defines the sbxd wire types and a Go client for the sbxd unix socket API.
 package api
 
-import "time"
+import (
+	"fmt"
+	"regexp"
+	"time"
+)
 
 // DefaultSocket is where sbxd listens unless configured otherwise.
 const DefaultSocket = "/run/sbx/sbx.sock"
@@ -11,6 +15,33 @@ const ShellPort = 1024
 
 // SbxInit is where sbx installs its init program in root filesystems built from container images.
 const SbxInit = "/sbin/sbx-init"
+
+// MCPPort is the host vsock port guests connect to for the MCP servers their sandbox is offered. The guest sends the
+// server's name on a line of its own and gets back "ok" or "error <reason>" on one, followed by the server's stdio.
+const MCPPort = 1027
+
+// MCPSocket is where the MCP service of the user with the given UID listens for connections from sbxd, which
+// forwards sandboxes' MCP connections to the service of the user who launched them.
+func MCPSocket(uid int) string {
+	return fmt.Sprintf("/run/user/%d/sbx/mcp.sock", uid)
+}
+
+// MCPHeader is the line sbxd sends the MCP service before a sandbox's connection: which sandbox it is from and which
+// of the user's servers it asked for. The service answers like the guest expects, then relays the server's stdio.
+type MCPHeader struct {
+	SandboxID   string `json:"sandboxId"`
+	SandboxName string `json:"sandboxName,omitempty"`
+	Server      string `json:"server"`
+}
+
+// mcpNamePattern matches MCP server names. They are passed to agents' configuration and command lines, so they are
+// kept simple.
+var mcpNamePattern = regexp.MustCompile(`^[a-z0-9][a-z0-9_-]{0,62}$`)
+
+// ValidMCPName reports whether name can name an MCP server.
+func ValidMCPName(name string) bool {
+	return mcpNamePattern.MatchString(name)
+}
 
 // ImageConfigPath is where sbx-init reads the container image configuration in the guest.
 const ImageConfigPath = "/etc/sbx/image.json"
@@ -155,6 +186,13 @@ type Sandbox struct {
 
 	Resources Resources `json:"resources"`
 
+	// MCP names the MCP servers of the user who launched the sandbox that it may use; see LaunchRequest.MCP.
+	MCP []string `json:"mcp,omitempty"`
+
+	// OwnerUID is the user who launched the sandbox, whose MCP service its MCP connections go to. sbxd takes it from
+	// the launching connection.
+	OwnerUID int `json:"ownerUid"`
+
 	// DiskUsage is how many bytes the sandbox's files take on the host: its disk, kernel and logs. Listing sandboxes
 	// fills it in.
 	DiskUsage int64 `json:"diskUsage,omitempty"`
@@ -201,6 +239,10 @@ type LaunchRequest struct {
 
 	// Network overrides the rootfs image's default network access when set.
 	Network *Network `json:"network,omitempty"`
+
+	// MCP names MCP servers that the launching user's MCP service runs on the host, which the sandbox may connect to
+	// over vsock. The servers run as that user, with their credentials, which never enter the sandbox.
+	MCP []string `json:"mcp,omitempty"`
 }
 
 // Error is the body of every non-2xx response.

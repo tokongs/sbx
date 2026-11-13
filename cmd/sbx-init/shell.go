@@ -181,7 +181,7 @@ func copyShellFrames(master, conn *os.File) {
 }
 
 // readLine reads up to a newline one byte at a time, so nothing after it is consumed.
-func readLine(f *os.File, limit int) (string, error) {
+func readLine(f io.Reader, limit int) (string, error) {
 	var line []byte
 
 	b := make([]byte, 1)

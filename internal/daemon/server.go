@@ -189,7 +189,14 @@ func (s *Server) launch(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	sb, err := s.sandboxes.Launch(req)
+	// Sandboxes' MCP connections go to the service of the user who launched them, so that has to be known for
+	// sandboxes that use MCP.
+	owner, ok := peerUID(r)
+	if !ok {
+		owner = -1
+	}
+
+	sb, err := s.sandboxes.Launch(req, owner)
 	if err != nil {
 		writeError(w, err)
 		return

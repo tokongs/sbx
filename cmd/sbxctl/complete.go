@@ -43,6 +43,7 @@ var commands = []command{
 	{"dotfiles", "copy your dotfiles into a sandbox again"},
 	{"logs", "print a sandbox's console log"},
 	{"allow", "change a sandbox's network allowlist"},
+	{"mcp", "run MCP servers for sandboxes"},
 	{"completion", "print a shell completion script"},
 }
 
@@ -89,7 +90,7 @@ func completions(ctx context.Context, c *api.Client, words []string) []candidate
 	// Commands that take flags before their arguments.
 	switch cmd {
 	case "launch":
-		valueFlags := []string{"-allow", "-name", "-cpus", "-memory", "-disk", "-repo", "-dir"}
+		valueFlags := []string{"-allow", "-name", "-cpus", "-memory", "-disk", "-repo", "-dir", "-mcp"}
 
 		switch argPosition(words[1:], valueFlags...) {
 		case -1:
@@ -102,6 +103,7 @@ func completions(ctx context.Context, c *api.Client, words []string) []candidate
 				{"-disk", "root filesystem size in GiB"},
 				{"-allow", "hosts the sandbox may reach, e.g. github.com,*.golang.org"},
 				{"-no-network", "allow no network access"},
+				{"-mcp", "MCP servers from your config the sandbox may use"},
 			}
 		case 0:
 			if words[len(words)-2] == "-repo" {

@@ -41,6 +41,7 @@ Sandboxes (referred to by ID or name; commands default to the sandbox of the nea
          -allow list | -no-network     hosts it may reach, e.g. "github.com,*.golang.org,
                                        github.com:22,203.0.113.0/24" or "*"; the default is
                                        the rootfs image's own list. See "Networking" in the README
+         -mcp list                     MCP servers from ~/.config/sbx/config.toml it may use
   start <sandbox>...                   boot stopped sandboxes again from their disks
   stop <sandbox>...                    shut sandboxes down cleanly, keeping their disks
   destroy <sandbox>...                 stop sandboxes and delete them with their disks
@@ -58,6 +59,10 @@ Git:
   Sandboxes created with -repo get a remote named sbx-<sandbox> in the host repository, with
   a URL like sbx://<sandbox>/<path>. "git fetch" from it needs sbxctl installed as
   git-remote-sbx as well (task install:daemon does that).
+
+MCP:
+  mcp serve                            run the MCP servers in ~/.config/sbx/config.toml for
+                                       sandboxes that use them (as the sbx-mcp user service)
 
 Other:
   completion <zsh|bash>                print a shell completion script
@@ -159,6 +164,8 @@ func run(ctx context.Context, c *api.Client, cmd string, args []string) error {
 		return execCmd(ctx, c, args)
 	case "dotfiles":
 		return dotfilesCmd(ctx, c, args)
+	case "mcp":
+		return mcpCmd(ctx, args)
 	case "completion":
 		if len(args) != 1 {
 			return errors.New("usage: completion <zsh|bash>")

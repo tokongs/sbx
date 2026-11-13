@@ -61,6 +61,23 @@ func sandboxInfo(sb api.Sandbox) string {
 			"`sbxctl allow -sandbox %s <host>` and start it again.\n", sandboxRef(sb))
 	}
 
+	if len(sb.MCP) > 0 {
+		fmt.Fprintln(&b)
+		fmt.Fprintln(&b, "## MCP servers")
+		fmt.Fprintln(&b)
+		fmt.Fprintln(&b, "These MCP servers run on the host, with the user's credentials, which are not in the "+
+			"sandbox. They work without network access. Use them for what they offer instead of looking for "+
+			"credentials or other ways in:")
+		fmt.Fprintln(&b)
+
+		for _, n := range sb.MCP {
+			fmt.Fprintf(&b, "- `%s`\n", n)
+		}
+
+		fmt.Fprintln(&b)
+		fmt.Fprintf(&b, "Coding agents have them registered as stdio servers running `%s mcp <name>`.\n", api.SbxInit)
+	}
+
 	return b.String()
 }
 

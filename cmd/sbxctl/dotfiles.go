@@ -31,7 +31,18 @@ type userConfig struct {
 	// and by default, it's the image user's login shell.
 	Shell string `toml:"shell"`
 
+	// MCP defines MCP servers, by name, that `sbxctl mcp serve` runs on the host for sandboxes that ask for them in
+	// their sbx.toml or with launch -mcp. They run as the user, with the user's credentials, which never enter the
+	// sandbox.
+	MCP map[string]mcpServer `toml:"mcp"`
+
 	path string
+}
+
+// mcpServer is an MCP server the host runs for sandboxes.
+type mcpServer struct {
+	// Command runs the server, speaking MCP on its stdin and stdout.
+	Command []string `toml:"command"`
 }
 
 // userConfigPath is where the user's config lives.

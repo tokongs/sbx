@@ -1,0 +1,13 @@
+[Unit]
+Description=sbx MCP servers for sandboxes
+Documentation=https://github.com/tokongs/sbx
+
+[Service]
+# Runs the MCP servers in ~/.config/sbx/config.toml, as you, for sandboxes that ask for them. sbxd forwards their
+# connections to /run/user/<uid>/sbx/mcp.sock. Servers inherit this service's environment, which systemd keeps
+# small: give commands absolute paths, or set PATH here with `systemctl --user edit sbx-mcp`.
+ExecStart=/usr/local/bin/sbxctl mcp serve
+Restart=on-failure
+
+[Install]
+WantedBy=default.target

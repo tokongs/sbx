@@ -112,6 +112,9 @@ type Manager struct {
 	// network connects sandboxes to the network. It is nil when the host can't, for the reason in networkErr.
 	network    *network.Manager
 	networkErr error
+
+	// mcp relays running sandboxes' MCP connections, for those offered MCP servers.
+	mcp map[string]*mcpRelay
 }
 
 // New creates a Manager and re-attaches to sandboxes left running by a previous daemon process. net is nil if the
@@ -124,6 +127,7 @@ func New(reg *registry.Registry, net *network.Manager, netErr error) *Manager {
 		stopping:   map[string]bool{},
 		busy:       map[string]bool{},
 		exited:     map[string]chan struct{}{},
+		mcp:        map[string]*mcpRelay{},
 	}
 
 	if err := s.recover(); err != nil {
@@ -200,8 +204,9 @@ func allocatedBytes(dir string) int64 {
 
 // Launch creates a sandbox from the registry kernel and rootfs images a request names, and boots it. The sandbox gets
 // its own copy of the rootfs and its own link to the kernel, so it can be started again after it stops even if the
-// images are removed. If booting fails, nothing of the sandbox is left behind.
-func (s *Manager) Launch(req api.LaunchRequest) (api.Sandbox, error) {
+// images are removed. If booting fails, nothing of the sandbox is left behind. owner is the user launching it, whose
+// MCP service the sandbox's MCP connections go to, or -1 if unknown, which only works for sandboxes that use none.
+func (s *Manager) Launch(req api.LaunchRequest, owner int) (api.Sandbox, error) {
 	kernel, err := s.registry.GetImage(req.KernelID)
 	if err != nil {
 		return api.Sandbox{}, fmt.Errorf("kernel: %w", err)
@@ -234,6 +239,11 @@ func (s *Manager) Launch(req api.LaunchRequest) (api.Sandbox, error) {
 		return api.Sandbox{}, err
 	}
 
+	mcp, err := validateMCP(req.MCP, owner)
+	if err != nil {
+		return api.Sandbox{}, err
+	}
+
 	if req.Name != "" && !validName(req.Name) {
 		return api.Sandbox{}, api.Invalidf("invalid sandbox name %q: use lowercase letters, digits, '.', '_' and '-'",
 			req.Name)
@@ -250,6 +260,8 @@ func (s *Manager) Launch(req api.LaunchRequest) (api.Sandbox, error) {
 		StartedAt: now,
 		Network:   netAccess,
 		Resources: res,
+		MCP:       mcp,
+		OwnerUID:  owner,
 	}
 
 	// Claim the name and mark the sandbox busy in one step, so concurrent launches can't take the same name and
@@ -432,6 +444,11 @@ func (s *Manager) boot(sb *api.Sandbox) error {
 
 	// From here markStopped detaches the network when the VM exits.
 	launched = true
+
+	// The sandbox works without its MCP servers, so a failure is only logged.
+	if err := s.startMCP(rec); err != nil {
+		log.Printf("sandbox %s: %v", sb.ID, err)
+	}
 
 	exited := make(chan struct{})
 
@@ -1015,6 +1032,10 @@ func (s *Manager) recover() error {
 			}
 		}
 
+		if err := s.startMCP(*sb); err != nil {
+			log.Printf("sandbox %s: %v", sb.ID, err)
+		}
+
 		s.exited[sb.ID] = make(chan struct{})
 
 		// The wait must happen inside the goroutine: as an argument of the go statement it would be evaluated
@@ -1027,6 +1048,7 @@ func (s *Manager) recover() error {
 
 func (s *Manager) markStopped(sb *api.Sandbox, exitErr error) {
 	s.detachNetwork(sb)
+	s.stopMCP(sb.ID)
 
 	s.mu.Lock()
 	sb.State = api.SandboxStopped
