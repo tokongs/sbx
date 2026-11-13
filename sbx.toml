@@ -10,7 +10,10 @@
 # desktop app are tried out on the host.
 #
 # Claude Code (claude) and Codex (codex) are installed but not logged in. Log in inside the sandbox; the login stays
-# there until the sandbox is destroyed, and whatever runs in it can use it.
+# there until the sandbox is destroyed, and whatever runs in it can use it. Or give Claude Code a token of its own
+# from `claude setup-token`: save it as ~/.config/sbx/claude-token and add
+# "~/.config/sbx/claude-token:~/.config/claude-token" to dotfiles in ~/.config/sbx/config.toml. Both agents run
+# without asking for permission and add no attribution to commits; see images/dev.
 
 name = "sbx"
 image = "sbx-dev"

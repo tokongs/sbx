@@ -55,7 +55,8 @@ RUN curl -fsSL -o /tmp/lazygit.tar.gz \
     && rm /tmp/lazygit.tar.gz
 
 # Coding agents, as their standalone builds, so they need no Node: Claude Code from its stable channel, and Codex.
-# Rebuilding the image updates them. Neither is logged in; see sbx.toml.
+# Rebuilding the image updates them. Neither is logged in, unless the user's dotfiles copy in a Claude Code token;
+# see sbx.toml and claude-token.sh.
 ARG CLAUDE_VERSION=2.1.311
 ARG CLAUDE_SHA256=86dc1fcc69498159eaf15f446613e847010f9036bfbbdffd4c49350be8489ada
 RUN curl -fsSL -o /usr/local/bin/claude \
@@ -76,6 +77,20 @@ RUN curl -fsSL -o /tmp/codex.tar.gz \
 # Claude Code: no updater, telemetry or error reporting, whose hosts the sandbox doesn't allow anyway.
 ENV CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC=1
 
+# What the agents are told about the sandbox: its managed CLAUDE.md, which dotfiles can't replace, for Claude Code,
+# and the global AGENTS.md for Codex (below). It imports ~/.sbx/sandbox.md, which sbxctl writes for each sandbox.
+COPY agents.md /etc/claude-code/CLAUDE.md
+
+# Claude Code's managed settings: no permission prompts, since the VM is the boundary; no Claude attribution in
+# commits or PRs; command timeouts long enough for Docker-based tests; and gofmt on every Go file Claude edits.
+COPY claude-settings.json /etc/claude-code/managed-settings.json
+
+# Logs Claude Code in with the token in ~/.config/claude-token, when the user's sbx dotfiles copy one in, in zsh and
+# in interactive bash.
+COPY claude-token.sh /tmp/claude-token.sh
+RUN cat /tmp/claude-token.sh >> /etc/zsh/zshenv && cat /tmp/claude-token.sh >> /etc/bash.bashrc \
+    && rm /tmp/claude-token.sh
+
 # Docker, which sbx-init starts at boot through /etc/sbx/start.d.
 COPY --chmod=0755 start-docker /etc/sbx/start.d/10-docker
 
@@ -86,6 +101,10 @@ RUN useradd --create-home --shell /bin/bash --groups docker dev \
 USER dev
 WORKDIR /home/dev/sbx
 
+# Codex has no system-wide instructions file. Listing ~/.codex in dotfiles would replace these.
+COPY --chown=dev:dev agents.md /home/dev/.codex/AGENTS.md
+COPY --chown=dev:dev codex-config.toml /home/dev/.codex/config.toml
+
 ENV GOPATH=/home/dev/go
 ENV PATH=/home/dev/go/bin:$PATH
 ENV EDITOR=nvim
@@ -93,3 +112,19 @@ ENV EDITOR=nvim
 # The Wails CLI, at the version go.mod uses. `wails3 task ...` runs the Taskfile.
 ARG WAILS_VERSION=v3.0.0
 RUN go install "github.com/wailsapp/wails/v3/cmd/wails3@${WAILS_VERSION}" && go clean -cache
+
+# gopls, for Neovim and for Claude Code's gopls plugin, which gives it go-to-definition, references and diagnostics.
+# The plugin comes from the official marketplace as it is when the image is built.
+ARG GOPLS_VERSION=v0.23.0
+RUN go install "golang.org/x/tools/gopls@${GOPLS_VERSION}" && go clean -cache \
+    && claude plugin marketplace add anthropics/claude-plugins-official \
+    && claude plugin install gopls-lsp@claude-plugins-official --scope user
+
+# Skip Claude Code's prompts: the first-run screens, which a token login doesn't, trusting the repository's folder,
+# and confirming bypassPermissions (a user setting, which managed settings can't give). Ring the terminal bell when
+# Claude needs attention or finishes, which reaches the host through sbxctl shell. Writing ~/.claude.json afresh
+# also drops the IDs the plugin install created, so every sandbox gets its own.
+RUN jq -n '{hasCompletedOnboarding: true, preferredNotifChannel: "terminal_bell", \
+      projects: {"/home/dev/sbx": {hasTrustDialogAccepted: true}}}' > /home/dev/.claude.json \
+    && jq '.skipDangerousModePermissionPrompt = true' /home/dev/.claude/settings.json > /tmp/settings.json \
+    && mv /tmp/settings.json /home/dev/.claude/settings.json

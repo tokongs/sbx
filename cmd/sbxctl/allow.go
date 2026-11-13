@@ -66,8 +66,16 @@ func allowCmd(ctx context.Context, c *api.Client, args []string) error {
 		return nil
 	}
 
-	if _, err := c.SetNetwork(ctx, sb.ID, api.Network{Allow: allow}); err != nil {
+	updated, err := c.SetNetwork(ctx, sb.ID, api.Network{Allow: allow})
+	if err != nil {
 		return err
+	}
+
+	// A stopped sandbox gets it when it starts.
+	if updated.State == api.SandboxRunning {
+		if err := writeSandboxInfo(ctx, c, updated); err != nil {
+			fmt.Fprintf(os.Stderr, "warning: describing the sandbox to agents in it: %v\n", err)
+		}
 	}
 
 	verb := "allowed"

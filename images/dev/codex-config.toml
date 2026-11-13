@@ -1,0 +1,4 @@
+# Codex in the sbx sandbox. The VM is the security boundary, so Codex runs commands without asking and without its
+# own Linux sandbox.
+approval_policy = "never"
+sandbox_mode = "danger-full-access"

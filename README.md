@@ -227,6 +227,20 @@ sbx-myproj <branch>`.
 
 `sbxctl exec -- go test ./...` runs a command without a terminal and exits with its status.
 
+**Telling coding agents where they are.** sbxctl writes `~/.sbx/sandbox.md` in the sandbox, as Markdown for coding
+agents: its name, resources and network allowlist, and that blocked destinations are for the user to allow with
+`sbxctl allow`. It writes it again on `start` and whenever `sbxctl allow` changes the list. (Sandboxes launched from
+the desktop app don't get it yet.) What is the same for every sandbox from an image, such as the tools it has and
+what can't run in it, belongs in the image, in the files the agents read for global instructions:
+
+```dockerfile
+COPY agents.md /etc/claude-code/CLAUDE.md              # Claude Code; it can import @~/.sbx/sandbox.md
+COPY --chown=dev:dev agents.md /home/dev/.codex/AGENTS.md  # Codex
+```
+
+`images/dev/agents.md` is an example. Dotfiles are copied over the image's home directory, so listing `~/.codex`
+replaces Codex's file; Claude Code's is outside it.
+
 **Lifecycle.** A sandbox keeps its disk until it is destroyed:
 
 | Command | Effect |

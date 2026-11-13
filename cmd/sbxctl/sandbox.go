@@ -246,6 +246,9 @@ func launch(ctx context.Context, c *api.Client, args []string) error {
 		}
 	}
 
+	// After the dotfiles, so they can't replace it.
+	updateSandboxInfo(ctx, c, sb)
+
 	if src != nil {
 		if err := seedRepo(ctx, c, sb, *src, *dir); err != nil {
 			return fmt.Errorf("sandbox %s is running, but copying the repository failed: %w", sb.ID, err)
@@ -309,6 +312,9 @@ func start(ctx context.Context, c *api.Client, args []string) error {
 		if err != nil {
 			return err
 		}
+
+		// Its allowlist may have changed while it was stopped.
+		updateSandboxInfo(ctx, c, sb)
 
 		fmt.Println(sandboxRef(sb))
 	}
